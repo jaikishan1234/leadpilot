@@ -26,6 +26,17 @@ const UTF8_BOM = "\uFEFF";
 export type CsvRow = Record<string, string>;
 
 /**
+ * A parsed data row together with its 1-based spreadsheet row number
+ * (header = 1, first data row = 2).
+ */
+export interface CsvRowEntry {
+  /** 1-based spreadsheet row number, including the header row. */
+  rowNumber: number;
+  /** The row data, keyed by original (trimmed) header name. */
+  data: CsvRow;
+}
+
+/**
  * A row-level parsing problem.
  */
 export interface CsvError {
@@ -45,8 +56,8 @@ export interface CsvError {
 export interface CsvParseResult {
   /** Original (trimmed) header names in file order. */
   headers: string[];
-  /** Parsed data rows, keyed by header name. */
-  rows: CsvRow[];
+  /** Parsed data rows, each with its spreadsheet row number. */
+  rows: CsvRowEntry[];
   /** Row-level errors (column-count mismatches, fatal parse errors, etc.). */
   errors: CsvError[];
 }
@@ -234,7 +245,7 @@ export function parseCsv(
   }
 
   const headers = rawHeaders;
-  const rows: CsvRow[] = [];
+  const rows: CsvRowEntry[] = [];
   const errors: CsvError[] = [];
 
   // Process data rows (record number 2 onwards).
@@ -279,7 +290,7 @@ export function parseCsv(
       errors.push(rowError(recordNumber, column, code, message ?? ""));
     }
 
-    rows.push(buildRow(headers, values));
+    rows.push({ rowNumber: recordNumber, data: buildRow(headers, values) });
   }
 
   return { headers, rows, errors };

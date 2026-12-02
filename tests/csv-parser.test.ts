@@ -9,10 +9,11 @@ describe("CSV parser", () => {
     const result = parseCsv("Email,Full Name\na@b.com,Alice Smith\nb@b.com,Bob Jones\n");
 
     assert.deepEqual(result.headers, ["Email", "Full Name"]);
-    assert.deepEqual(result.rows, [
+    assert.deepEqual(result.rows.map((r) => r.data), [
       { Email: "a@b.com", "Full Name": "Alice Smith" },
       { Email: "b@b.com", "Full Name": "Bob Jones" },
     ]);
+    assert.deepEqual(result.rows.map((r) => r.rowNumber), [2, 3]);
     assert.deepEqual(result.errors, []);
   });
 
@@ -20,34 +21,42 @@ describe("CSV parser", () => {
     const result = parseCsv("\uFEFFEmail,Name\na@b.com,Alice\n");
 
     assert.deepEqual(result.headers, ["Email", "Name"]);
-    assert.deepEqual(result.rows, [{ Email: "a@b.com", Name: "Alice" }]);
+    assert.deepEqual(result.rows.map((r) => r.data), [
+      { Email: "a@b.com", Name: "Alice" },
+    ]);
   });
 
   it("parses quoted fields containing commas", () => {
     const result = parseCsv('Email,Desc\na@b.com,"hello, world"\n');
 
-    assert.deepEqual(result.rows, [{ Email: "a@b.com", Desc: "hello, world" }]);
+    assert.deepEqual(result.rows.map((r) => r.data), [
+      { Email: "a@b.com", Desc: "hello, world" },
+    ]);
     assert.deepEqual(result.errors, []);
   });
 
   it("parses escaped double quotes inside quoted fields", () => {
     const result = parseCsv('Email,Desc\na@b.com,"say ""hi"", ok"\n');
 
-    assert.deepEqual(result.rows, [{ Email: "a@b.com", Desc: 'say "hi", ok' }]);
+    assert.deepEqual(result.rows.map((r) => r.data), [
+      { Email: "a@b.com", Desc: 'say "hi", ok' },
+    ]);
   });
 
   it("parses multiline quoted fields", () => {
     const result = parseCsv('Email,Desc\na@b.com,"line1\nline2"\n');
 
-    assert.deepEqual(result.rows, [{ Email: "a@b.com", Desc: "line1\nline2" }]);
+    assert.deepEqual(result.rows.map((r) => r.data), [
+      { Email: "a@b.com", Desc: "line1\nline2" },
+    ]);
   });
 
   it("preserves original spreadsheet row numbers (header = 1)", () => {
     const result = parseCsv("Email,Name\na@b.com,Alice\nb@b.com,Bob\n");
 
-    assert.deepEqual(result.rows.map((_r, i) => i + 2), [2, 3]);
-    assert.deepEqual(result.rows[0], { Email: "a@b.com", Name: "Alice" });
-    assert.deepEqual(result.rows[1], { Email: "b@b.com", Name: "Bob" });
+    assert.deepEqual(result.rows.map((r) => r.rowNumber), [2, 3]);
+    assert.deepEqual(result.rows[0].data, { Email: "a@b.com", Name: "Alice" });
+    assert.deepEqual(result.rows[1].data, { Email: "b@b.com", Name: "Bob" });
   });
 
   it("rejects empty input", () => {
@@ -88,7 +97,7 @@ describe("CSV parser", () => {
   it("detects rows with too few columns", () => {
     const result = parseCsv("A,B,C\n1,2\n");
     assert.equal(result.rows.length, 1);
-    assert.equal(result.rows[0].C, "");
+    assert.equal(result.rows[0].data.C, "");
     assert.equal(result.errors.length, 1);
     assert.equal(result.errors[0].code, "TOO_FEW_COLUMNS");
     assert.equal(result.errors[0].rowNumber, 2);
@@ -106,8 +115,10 @@ describe("CSV parser", () => {
     const result = parseCsv("Email,Name\n\na@b.com,Alice\n\nb@b.com,Bob\n");
 
     assert.equal(result.rows.length, 2);
-    assert.equal(result.rows[0].Email, "a@b.com");
-    assert.equal(result.rows[1].Email, "b@b.com");
+    assert.equal(result.rows[0].data.Email, "a@b.com");
+    assert.equal(result.rows[1].data.Email, "b@b.com");
+    // Row 2 is blank (skipped), row 3 is Alice, row 4 is blank (skipped), row 5 is Bob.
+    assert.deepEqual(result.rows.map((r) => r.rowNumber), [3, 5]);
     assert.deepEqual(result.errors, []);
   });
 
@@ -123,13 +134,13 @@ describe("CSV parser", () => {
   it("stores unsafe header keys as own properties without mutating the prototype", () => {
     const result = parseCsv("__proto__,constructor,prototype\na@b.com,x,y\n");
 
-    assert.equal(result.rows[0]["__proto__"], "a@b.com");
-    assert.equal(result.rows[0].constructor, "x");
-    assert.equal(result.rows[0].prototype, "y");
+    assert.equal(result.rows[0].data["__proto__"], "a@b.com");
+    assert.equal(result.rows[0].data.constructor, "x");
+    assert.equal(result.rows[0].data.prototype, "y");
     // The object's real prototype must remain Object.prototype.
-    assert.equal(Object.getPrototypeOf(result.rows[0]), Object.prototype);
+    assert.equal(Object.getPrototypeOf(result.rows[0].data), Object.prototype);
     // "hasOwnProperty" still works (not shadowed by the data).
-    assert.equal(result.rows[0].hasOwnProperty("__proto__"), true);
+    assert.equal(result.rows[0].data.hasOwnProperty("__proto__"), true);
   });
 
   it("flags unsafe header keys via isUnsafeObjectKey", () => {
@@ -143,17 +154,19 @@ describe("CSV parser", () => {
   it("preserves raw row data keyed by original header names", () => {
     const result = parseCsv("Email,Full Name\na@b.com,Alice Smith\n");
 
-    assert.deepEqual(result.rows[0], {
+    assert.deepEqual(result.rows[0].data, {
       Email: "a@b.com",
       "Full Name": "Alice Smith",
     });
-    assert.equal(Object.keys(result.rows[0]).length, 2);
+    assert.equal(Object.keys(result.rows[0].data).length, 2);
   });
 
   it("trims header whitespace", () => {
     const result = parseCsv("  Email  ,  Full Name  \na@b.com,Alice\n");
 
     assert.deepEqual(result.headers, ["Email", "Full Name"]);
-    assert.deepEqual(result.rows, [{ Email: "a@b.com", "Full Name": "Alice" }]);
+    assert.deepEqual(result.rows.map((r) => r.data), [
+      { Email: "a@b.com", "Full Name": "Alice" },
+    ]);
   });
 });

@@ -105,6 +105,23 @@ export async function deleteLocalFile(pathname: string): Promise<void> {
   await rm(full, { force: true });
 }
 
+/**
+ * Reads the full text content of a local file. Development only.
+ */
+export async function readLocalContent(pathname: string): Promise<string> {
+  const full = resolveLocalPath(pathname);
+  const handle = await open(full, "r");
+
+  try {
+    const info = await handle.stat();
+    const buffer = Buffer.alloc(info.size);
+    const { bytesRead } = await handle.read(buffer, 0, info.size, 0);
+    return buffer.subarray(0, bytesRead).toString("utf-8");
+  } finally {
+    await handle.close();
+  }
+}
+
 export async function openLocalDownload(pathname: string): Promise<{
   stream: ReadableStream<Uint8Array>;
   sizeBytes: number;

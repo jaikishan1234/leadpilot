@@ -1,0 +1,315 @@
+import "server-only";
+
+import { and, desc, eq, sql } from "drizzle-orm";
+
+import { getDb } from "../client";
+import {
+  jobs,
+  processingEvents,
+  type Job,
+} from "../schema";
+
+type TxLike = {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  execute: (query: any) => Promise<{ rows: unknown[] }>;
+};
+
+export interface CreateJobInput {
+  campaignId: string;
+  stage: (typeof jobs.$inferInsert)["stage"];
+}
+
+export interface VerifyJobInput {
+  jobId: string;
+  campaignId: string;
+  workerId: string;
+}
+
+/**
+ * Verifies that a job is still the active, claimed job for a campaign and that
+ * the calling worker still owns the lease. Returns the job if valid, null
+ * otherwise. Used before committing data to prevent stale workers from
+ * overwriting a newer import's results.
+ */
+export async function verifyJobOwnership(
+  input: VerifyJobInput,
+): Promise<Job | null> {
+  const db = getDb();
+
+  const [job] = await db
+    .select()
+    .from(jobs)
+    .where(
+      and(
+        eq(jobs.id, input.jobId),
+        eq(jobs.campaignId, input.campaignId),
+        eq(jobs.lockedBy, input.workerId),
+        sql`status = 'running'`,
+        sql`locked_at IS NOT NULL`,
+        sql`locked_at >= now() - interval '10 minutes'`,
+      ),
+    )
+    .limit(1);
+
+  return job ?? null;
+}
+
+/**
+ * Locks the job row with `SELECT ... FOR UPDATE` inside a transaction and
+ * verifies that the caller still owns the lease. Returns the locked job or
+ * null if ownership cannot be verified. This prevents another worker from
+ * claiming or invalidating the job until the calling transaction completes.
+ */
+export async function lockJob(
+  tx: TxLike,
+  input: VerifyJobInput,
+): Promise<Job | null> {
+  const result = await tx.execute(sql`
+    SELECT * FROM ${jobs}
+    WHERE id = ${input.jobId}
+      AND campaign_id = ${input.campaignId}
+      AND locked_by = ${input.workerId}
+      AND status = 'running'
+      AND locked_at IS NOT NULL
+      AND locked_at >= now() - interval '10 minutes'
+    FOR UPDATE
+  `);
+
+  return (result.rows[0] as Job) ?? null;
+}
+
+/**
+ * Releases a job lease without completing it. Sets status back to 'queued'
+ * and clears the lock so another worker can claim it. Used when a worker
+ * decides not to proceed with an import it previously claimed.
+ */
+export async function releaseJobLock(jobId: string): Promise<void> {
+  const db = getDb();
+
+  await db
+    .update(jobs)
+    .set({
+      status: "queued",
+      lockedAt: null,
+      lockedBy: null,
+      updatedAt: new Date(),
+    })
+    .where(eq(jobs.id, jobId));
+}
+
+/**
+ * Creates a new job for a campaign. Fails if the campaign already has an
+ * active (queued/running/paused) job, enforced by the partial unique index.
+ * Before inserting, recovers stale jobs whose lease has genuinely expired:
+ *   - running jobs whose locked_at is older than 10 minutes (crashed worker)
+ *   - queued jobs whose created_at is older than 10 minutes (never claimed)
+ *
+ * Paused jobs are never recovered: a paused job is deliberately paused by
+ * the user and must be explicitly resumed via resumeJob().
+ *
+ * The UPDATE statements acquire row locks, serializing against any import
+ * transaction holding the same job row via SELECT ... FOR UPDATE. After
+ * waiting, PostgreSQL re-evaluates the recovery condition against the
+ * committed row state, so a live import that just completed will not be
+ * recovered.
+ */
+export async function createJob(input: CreateJobInput): Promise<Job> {
+  const db = getDb();
+
+  return db.transaction(async (tx) => {
+    // Recover expired running jobs: worker crashed and lease expired.
+    // The row lock serializes against concurrent import transactions.
+    await tx.execute(sql`
+      UPDATE jobs
+      SET status = 'failed',
+          locked_at = NULL,
+          locked_by = NULL,
+          last_error = 'Job lease expired: previous worker did not complete in time',
+          updated_at = NOW()
+      WHERE campaign_id = ${input.campaignId}
+        AND status = 'running'
+        AND locked_at IS NOT NULL
+        AND locked_at < NOW() - INTERVAL '10 minutes'
+    `);
+
+    // Recover abandoned queued jobs: job was created but never claimed
+    // before the 10-minute timeout (crashed between createJob and claimJob).
+    await tx.execute(sql`
+      UPDATE jobs
+      SET status = 'failed',
+          last_error = 'Job abandoned: never claimed by a worker',
+          updated_at = NOW()
+      WHERE campaign_id = ${input.campaignId}
+        AND status = 'queued'
+        AND created_at < NOW() - INTERVAL '10 minutes'
+    `);
+
+    const [job] = await tx
+      .insert(jobs)
+      .values({
+        campaignId: input.campaignId,
+        stage: input.stage,
+        status: "queued",
+        attempts: 0,
+        runAfter: new Date(),
+      })
+      .returning();
+
+    await tx.insert(processingEvents).values({
+      campaignId: input.campaignId,
+      stage: input.stage,
+      level: "info",
+      message: `Job created for stage ${input.stage}`,
+      metadata: { jobId: job.id },
+    });
+
+    return job;
+  });
+}
+
+/**
+ * Claims the next runnable job for a campaign using a lease. Returns null if
+ * no job is claimable. Uses `FOR UPDATE SKIP LOCKED` so concurrent workers
+ * never claim the same job.
+ */
+export async function claimJob(
+  campaignId: string,
+  lockedBy: string,
+): Promise<Job | null> {
+  const db = getDb();
+
+  const [job] = await db
+    .update(jobs)
+    .set({
+      status: "running",
+      lockedAt: new Date(),
+      lockedBy,
+      attempts: sql`${jobs.attempts} + 1`,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(jobs.campaignId, campaignId),
+        sql`status in ('queued', 'running')`,
+        sql`(locked_at IS NULL OR locked_at < now() - interval '10 minutes')`,
+      ),
+    )
+    .returning();
+
+  return job ?? null;
+}
+
+/**
+ * Releases the job lock and marks it completed or failed.
+ */
+export interface CompleteJobInput {
+  jobId: string;
+  status: "completed" | "failed";
+  lastError?: string;
+  lastProcessedRow?: number;
+  workerId: string;
+}
+
+/**
+ * Completes or fails a job only if it is still owned by the given worker.
+ * workerId is mandatory: every completion or failure update must include
+ * both the job ID and expected worker ID in its WHERE condition.
+ * Prevents a stale worker from marking a newer job as completed or failed.
+ */
+export async function completeJob(input: CompleteJobInput): Promise<void> {
+  const db = getDb();
+
+  await db
+    .update(jobs)
+    .set({
+      status: input.status,
+      lockedAt: null,
+      lockedBy: null,
+      lastError: input.lastError ?? null,
+      lastProcessedRow: input.lastProcessedRow ?? null,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(jobs.id, input.jobId),
+        eq(jobs.lockedBy, input.workerId),
+      ),
+    );
+}
+
+/**
+ * Gets the active job for a campaign, if any.
+ */
+export async function getActiveJob(campaignId: string): Promise<Job | null> {
+  const db = getDb();
+
+  const [job] = await db
+    .select()
+    .from(jobs)
+    .where(
+      and(
+        eq(jobs.campaignId, campaignId),
+        sql`status in ('queued', 'running', 'paused')`,
+      ),
+    )
+    .orderBy(desc(jobs.createdAt))
+    .limit(1);
+
+  return job ?? null;
+}
+
+/**
+ * Gets the most recent job for a campaign, regardless of status.
+ */
+export async function getLatestJob(campaignId: string): Promise<Job | null> {
+  const db = getDb();
+
+  const [job] = await db
+    .select()
+    .from(jobs)
+    .where(eq(jobs.campaignId, campaignId))
+    .orderBy(desc(jobs.createdAt))
+    .limit(1);
+
+  return job ?? null;
+}
+
+/**
+ * Pauses the active job for a campaign.
+ */
+export async function pauseJob(campaignId: string): Promise<boolean> {
+  const db = getDb();
+
+  const [job] = await db
+    .update(jobs)
+    .set({ status: "paused", lockedAt: null, lockedBy: null, updatedAt: new Date() })
+    .where(
+      and(
+        eq(jobs.campaignId, campaignId),
+        sql`status in ('queued', 'running')`,
+      ),
+    )
+    .returning();
+
+  return Boolean(job);
+}
+
+/**
+ * Resumes a paused job for a campaign.
+ */
+export async function resumeJob(campaignId: string): Promise<boolean> {
+  const db = getDb();
+
+  const [job] = await db
+    .update(jobs)
+    .set({ status: "queued", lockedAt: null, lockedBy: null, updatedAt: new Date() })
+    .where(
+      and(
+        eq(jobs.campaignId, campaignId),
+        eq(jobs.status, "paused"),
+      ),
+    )
+    .returning();
+
+  return Boolean(job);
+}

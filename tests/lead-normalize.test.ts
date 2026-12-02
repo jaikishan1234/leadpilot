@@ -7,7 +7,11 @@ import { parseCsv } from "../src/lib/import/csv.ts";
 
 function normalizeCsv(csv: string) {
   const parsed = parseCsv(csv);
-  return normalizeLeads(parsed.rows, parsed.headers, parsed.rows.map((_r, i) => i + 2));
+  return normalizeLeads(
+    parsed.rows.map((r) => r.data),
+    parsed.headers,
+    parsed.rows.map((r) => r.rowNumber),
+  );
 }
 
 describe("Lead normalization", () => {
@@ -208,9 +212,9 @@ describe("Lead normalization", () => {
     assert.equal(parsed.errors.length, 0);
 
     const result = normalizeLeads(
-      parsed.rows,
+      parsed.rows.map((r) => r.data),
       parsed.headers,
-      parsed.rows.map((_r, i) => i + 2),
+      parsed.rows.map((r) => r.rowNumber),
     );
 
     assert.deepEqual(result.stats, {

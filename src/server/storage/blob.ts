@@ -193,6 +193,24 @@ export async function deleteBlob(pathname: string): Promise<void> {
   await del(pathname);
 }
 
+/**
+ * Reads the full text content of a blob. Used by the import service to
+ * stream/read CSV files for parsing.
+ */
+export async function readBlobContent(pathname: string): Promise<string> {
+  const blob = await head(pathname);
+  const response = await fetch(blob.downloadUrl || blob.url, {
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    throw new AppError(
+      "UPLOAD_VERIFICATION_FAILED",
+      "The uploaded file could not be read for import.",
+    );
+  }
+  return response.text();
+}
+
 /** Returns the Blob URL that forces a download rather than inline display. */
 export async function getBlobDownloadUrl(pathname: string): Promise<string> {
   const blob = await head(pathname);

@@ -3,9 +3,10 @@ import {
   FileText,
   Info,
   Upload,
+  Play,
 } from "lucide-react";
-import Link from "next/link";
 import { notFound } from "next/navigation";
+import { startImportFromForm } from "./import-action";
 
 import { StatCard } from "@/components/campaigns/stat-card";
 import { Alert } from "@/components/ui/alert";
@@ -68,19 +69,26 @@ export default async function CampaignOverviewPage({
   const csv = files.find((file) => file.kind === "csv");
   const icp = files.find((file) => file.kind === "icp");
   const inputsReady = Boolean(csv && icp);
+  const importStarted = campaign.stage !== "import" || campaign.totalImported > 0;
 
   return (
     <div className="space-y-6">
       {created === "1" ? (
         <Alert tone="success" title="Campaign created">
-          Both files are uploaded and verified. CSV preprocessing and AI
-          qualification are not implemented in this build yet.
+          Both files are uploaded and verified. Start CSV import to begin
+          preprocessing.
         </Alert>
       ) : null}
 
       {campaign.lastError ? (
         <Alert tone="error" title="Last processing error">
           {campaign.lastError}
+        </Alert>
+      ) : null}
+
+      {campaign.status === "failed" ? (
+        <Alert tone="error" title="Import failed">
+          {campaign.lastError ?? "An unknown error occurred."}
         </Alert>
       ) : null}
 
@@ -113,8 +121,8 @@ export default async function CampaignOverviewPage({
         <p className="mt-3 flex items-start gap-1.5 text-xs text-muted">
           <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden />
           <span>
-            These counters come from the campaign record. They stay at zero
-            until the import and qualification pipeline runs in later phases.
+            These counters come from the campaign record. They update when CSV
+            import and qualification run.
           </span>
         </p>
       </section>
@@ -124,19 +132,36 @@ export default async function CampaignOverviewPage({
           <div className="flex items-start justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold text-zinc-900">
-                Input files
+                Import
               </h2>
               <p className="mt-1 text-xs text-muted">
-                Both the leads CSV and the ICP PDF are required.
+                Parse and clean the uploaded leads CSV.
               </p>
             </div>
-            <Link
-              href={`/campaigns/${campaign.id}/files`}
-              className={buttonClassName({ variant: "secondary", size: "sm" })}
-            >
-              <Upload className="size-3.5" aria-hidden />
-              Manage files
-            </Link>
+            {csv ? (
+              <form action={startImportFromForm}>
+                <input name="campaignId" value={campaign.id} hidden />
+                <button
+                  disabled={
+                    campaign.status === "processing" ||
+                    importStarted ||
+                    !inputsReady
+                  }
+                  className={buttonClassName({ variant: "primary", size: "sm" })}
+                >
+                  <Play className="size-3.5" aria-hidden />
+                  {campaign.status === "processing" ? "Importing…" : "Start Import"}
+                </button>
+              </form>
+            ) : (
+              <button
+                disabled
+                className={buttonClassName({ variant: "secondary", size: "sm" })}
+              >
+                <Upload className="size-3.5" aria-hidden />
+                Upload CSV first
+              </button>
+            )}
           </div>
 
           <ul className="mt-4 space-y-4">
@@ -152,11 +177,25 @@ export default async function CampaignOverviewPage({
             />
           </ul>
 
-          <p className="mt-4 rounded-lg bg-zinc-50 px-3 py-2 text-xs text-muted">
-            {inputsReady
-              ? "Both inputs are ready. Preprocessing will run in Phase 3."
-              : "Upload the missing file to complete the campaign inputs."}
-          </p>
+          {csv && importStarted ? (
+            <p className="mt-4 text-xs text-muted">
+              Imported <b>{formatNumber(campaign.totalImported)}</b> rows,{" "}
+              <b>{formatNumber(campaign.afterCleaning)}</b> accepted after
+              cleaning.
+            </p>
+          ) : null}
+
+          {!csv ? (
+            <p className="mt-4 rounded-lg bg-zinc-50 px-3 py-2 text-xs text-muted">
+              Upload the leads CSV on the Files tab before importing.
+            </p>
+          ) : null}
+          {csv && !importStarted ? (
+            <p className="mt-4 rounded-lg bg-zinc-50 px-3 py-2 text-xs text-muted">
+              Click Start Import to parse and clean the CSV. Dropped rows are
+              recorded as issues.
+            </p>
+          ) : null}
         </section>
 
         <section className="rounded-xl border border-border bg-surface p-5">
@@ -209,8 +248,8 @@ export default async function CampaignOverviewPage({
           <p className="mt-4 flex items-start gap-1.5 text-xs text-muted">
             <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden />
             <span>
-              Populated after CSV import, company fit, and title fit run in
-              later phases. No values are fabricated.
+              Populated after CSV import, company fit, and title fit run. No
+              values are fabricated.
             </span>
           </p>
         </section>

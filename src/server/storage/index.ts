@@ -1,6 +1,8 @@
 import "server-only";
 
 import { getEnv, isBlobConfigured } from "@/lib/env";
+import { readBlobContent } from "./blob";
+import { readLocalContent } from "./local";
 
 export type StorageMode = "blob" | "local" | "unconfigured";
 
@@ -18,4 +20,22 @@ export function getStorageMode(): StorageMode {
 
 export function isStorageWritable(): boolean {
   return getStorageMode() !== "unconfigured";
+}
+
+/**
+ * Reads the full text content of a stored file. Routes through the active
+ * storage mode (Blob in production, local in development).
+ */
+export async function readStoredFile(pathname: string): Promise<string> {
+  const mode = getStorageMode();
+
+  if (mode === "blob") {
+    return readBlobContent(pathname);
+  }
+
+  if (mode === "local") {
+    return readLocalContent(pathname);
+  }
+
+  throw new Error("File storage is not configured.");
 }
