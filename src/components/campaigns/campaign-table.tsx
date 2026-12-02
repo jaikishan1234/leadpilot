@@ -1,13 +1,9 @@
-import { CampaignStatusBadge } from "@/components/campaigns/campaign-status-badge";
-import type { CampaignSummary } from "@/server/db/queries/campaigns";
+import { ChevronRight } from "lucide-react";
+import Link from "next/link";
 
-function formatDate(value: Date): string {
-  return new Intl.DateTimeFormat("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  }).format(value);
-}
+import { CampaignStatusBadge } from "@/components/campaigns/campaign-status-badge";
+import { formatDate } from "@/lib/format";
+import type { CampaignSummary } from "@/server/db/queries/campaigns";
 
 export function CampaignTable({ campaigns }: { campaigns: CampaignSummary[] }) {
   return (
@@ -40,12 +36,20 @@ export function CampaignTable({ campaigns }: { campaigns: CampaignSummary[] }) {
             {campaigns.map((campaign) => (
               <tr
                 key={campaign.id}
-                className="border-b border-border last:border-0"
+                className="border-b border-border transition-colors last:border-0 hover:bg-zinc-50/70"
               >
                 <td className="px-5 py-3.5">
-                  <span className="font-medium text-zinc-900">
+                  <Link
+                    href={`/campaigns/${campaign.id}`}
+                    aria-label={`Open ${campaign.name}`}
+                    className="group inline-flex items-center gap-1 font-medium text-zinc-900 hover:text-zinc-700"
+                  >
                     {campaign.name}
-                  </span>
+                    <ChevronRight
+                      className="size-3.5 text-zinc-400 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+                      aria-hidden
+                    />
+                  </Link>
                 </td>
                 <td className="px-5 py-3.5">
                   <CampaignStatusBadge status={campaign.status} />

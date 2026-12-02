@@ -20,6 +20,9 @@
 # production
 /build
 
+# local development file storage (fallback when Blob is not configured)
+/.data/
+
 # misc
 .DS_Store
 *.pem

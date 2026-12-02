@@ -1,8 +1,11 @@
-import { Megaphone } from "lucide-react";
+import { Megaphone, Plus } from "lucide-react";
+import Link from "next/link";
 
 import { CampaignTable } from "@/components/campaigns/campaign-table";
 import { DatabaseSetupNotice } from "@/components/campaigns/database-setup-notice";
 import { PageHeader } from "@/components/layout/page-header";
+import { buttonClassName } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { isDatabaseConfigured } from "@/lib/env";
 import type { CampaignSummary } from "@/server/db/queries/campaigns";
 import { listCampaigns } from "@/server/db/queries/campaigns";
@@ -10,6 +13,13 @@ import { listCampaigns } from "@/server/db/queries/campaigns";
 export const dynamic = "force-dynamic";
 
 export const metadata = { title: "Campaigns" };
+
+const CREATE_LINK = (
+  <Link href="/campaigns/new" className={buttonClassName()}>
+    <Plus className="size-4" aria-hidden />
+    Create campaign
+  </Link>
+);
 
 export default async function CampaignsPage() {
   if (!isDatabaseConfigured()) {
@@ -44,7 +54,9 @@ export default async function CampaignsPage() {
             migrations have been applied.
           </p>
           <pre className="mt-3 overflow-x-auto rounded-lg bg-red-950/5 px-3 py-2 font-mono text-xs text-red-900">
-            <code>{error instanceof Error ? error.message : "Unknown error"}</code>
+            <code>
+              {error instanceof Error ? error.message : "Unknown error"}
+            </code>
           </pre>
         </div>
       </>
@@ -56,22 +68,16 @@ export default async function CampaignsPage() {
       <PageHeader
         title="Campaigns"
         description="Upload a lead list and an ICP, then qualify companies and titles."
+        actions={CREATE_LINK}
       />
 
       {campaigns.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-zinc-300 bg-surface px-6 py-16 text-center">
-          <span className="mx-auto grid size-12 place-items-center rounded-full bg-zinc-100 text-zinc-500">
-            <Megaphone className="size-5" aria-hidden />
-          </span>
-          <h2 className="mt-4 text-base font-semibold text-zinc-900">
-            No campaigns yet
-          </h2>
-          <p className="mx-auto mt-1 max-w-md text-sm text-muted">
-            The campaign creation flow is part of Phase 2. Once it lands, every
-            campaign will appear here with its processing status and qualified
-            lead count.
-          </p>
-        </div>
+        <EmptyState
+          icon={Megaphone}
+          title="No campaigns yet"
+          description="Create a campaign to upload a leads CSV and an ICP PDF. Files are stored securely and listed on the campaign's Files tab."
+          action={CREATE_LINK}
+        />
       ) : (
         <CampaignTable campaigns={campaigns} />
       )}

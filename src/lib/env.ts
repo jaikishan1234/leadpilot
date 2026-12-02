@@ -39,8 +39,9 @@ export const envSchema = z.object({
   WORKER_SECRET: z.string().min(1).optional(),
   CRON_SECRET: z.string().min(1).optional(),
 
-  // Upload limits.
-  MAX_CSV_MB: z.coerce.number().int().positive().default(50),
+  // Upload limits. The sample CSV structure is ~2 KB per row, so a 30,000-row
+  // file can exceed 50 MB. 100 MB is the Phase 2 default.
+  MAX_CSV_MB: z.coerce.number().int().positive().default(100),
   MAX_PDF_MB: z.coerce.number().int().positive().default(10),
 
   // AI batching.
