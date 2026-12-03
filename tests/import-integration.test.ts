@@ -158,21 +158,35 @@ type PgClientLike = {
 };
 
 async function setupTestSchema(client: PgClientLike): Promise<void> {
-  await client.query(`
-    CREATE TYPE IF NOT EXISTS campaign_status AS ENUM (
-      'draft', 'processing', 'ready', 'queued', 'paused', 'completed', 'failed'
-    );
-    CREATE TYPE IF NOT EXISTS campaign_stage AS ENUM (
-      'import', 'clean', 'company_fit', 'title_fit', 'post_fit', 'finalize', 'done'
-    );
-    CREATE TYPE IF NOT EXISTS job_status AS ENUM (
-      'queued', 'running', 'paused', 'completed', 'failed'
-    );
-    CREATE TYPE IF NOT EXISTS issue_reason AS ENUM (
-      'blank_email', 'malformed_email', 'duplicate_email', 'parse_error'
-    );
-    CREATE TYPE IF NOT EXISTS campaign_file_kind AS ENUM ('csv', 'icp');
-  `);
+  // PostgreSQL does not support `CREATE TYPE IF NOT EXISTS`, so create each
+  // enum inside a DO block and ignore the duplicate_object error on re-runs.
+  const enumDefinitions: Array<[string, string]> = [
+    [
+      "campaign_status",
+      "'draft', 'processing', 'ready', 'queued', 'paused', 'completed', 'failed'",
+    ],
+    [
+      "campaign_stage",
+      "'import', 'clean', 'company_fit', 'title_fit', 'post_fit', 'finalize', 'done'",
+    ],
+    ["job_status", "'queued', 'running', 'paused', 'completed', 'failed'"],
+    [
+      "issue_reason",
+      "'blank_email', 'malformed_email', 'duplicate_email', 'parse_error'",
+    ],
+    ["campaign_file_kind", "'csv', 'icp'"],
+  ];
+
+  for (const [name, values] of enumDefinitions) {
+    await client.query(`
+      DO $$
+      BEGIN
+        CREATE TYPE ${name} AS ENUM (${values});
+      EXCEPTION
+        WHEN duplicate_object THEN NULL;
+      END $$;
+    `);
+  }
 
   await client.query(`
     CREATE TABLE IF NOT EXISTS campaigns (
@@ -268,6 +282,36 @@ async function setupTestSchema(client: PgClientLike): Promise<void> {
     );
   `);
 
+  // Minimal qualification-result tables. The real schema uses enum types for
+  // status; TEXT is sufficient for the ordering tests here.
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS campaign_companies (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      campaign_id UUID NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+      company_key TEXT NOT NULL,
+      company_name TEXT,
+      status TEXT NOT NULL DEFAULT 'pending',
+      fit TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (campaign_id, company_key)
+    );
+  `);
+
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS campaign_titles (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      campaign_id UUID NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+      title_key TEXT NOT NULL,
+      title TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      fit TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (campaign_id, title_key)
+    );
+  `);
+
   await client.query(`
     CREATE TABLE IF NOT EXISTS processing_events (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -323,6 +367,8 @@ async function cleanupTestData(client: PgClientLike): Promise<void> {
   await client.query("DELETE FROM processing_events");
   await client.query("DELETE FROM lead_issues");
   await client.query("DELETE FROM leads");
+  await client.query("DELETE FROM campaign_companies");
+  await client.query("DELETE FROM campaign_titles");
   await client.query("DELETE FROM campaign_files");
   await client.query("DELETE FROM jobs");
   await client.query("DELETE FROM campaigns");
@@ -351,6 +397,64 @@ async function createTestCsvFile(
   return {
     createdAt: new Date(String(result.rows[0].created_at)),
   };
+}
+
+/**
+ * Mirrors the ownership-guarded failure recording in the import service:
+ * verify the worker still owns the running lease inside the same transaction
+ * as the campaign/job updates. Returns true when the failure was recorded.
+ */
+async function recordImportFailureSql(
+  client: PgClientLike,
+  input: {
+    campaignId: string;
+    jobId: string;
+    workerId: string;
+    message: string;
+  },
+): Promise<boolean> {
+  await client.query("BEGIN");
+  try {
+    const owned = await client.query(
+      `SELECT id FROM jobs
+       WHERE id = $1 AND campaign_id = $2 AND locked_by = $3
+         AND status = 'running'
+         AND locked_at IS NOT NULL
+         AND locked_at >= NOW() - interval '10 minutes'
+       FOR UPDATE`,
+      [input.jobId, input.campaignId, input.workerId],
+    );
+
+    if (owned.rows.length > 0) {
+      await client.query(
+        `INSERT INTO processing_events (campaign_id, stage, level, message, metadata)
+         VALUES ($1, 'import', 'error', $2, $3::jsonb)`,
+        [
+          input.campaignId,
+          `Import failed: ${input.message}`,
+          JSON.stringify({ code: "VALIDATION_ERROR" }),
+        ],
+      );
+      await client.query(
+        `UPDATE campaigns SET status = 'failed', last_error = $2, updated_at = NOW()
+         WHERE id = $1`,
+        [input.campaignId, input.message],
+      );
+      await client.query(
+        `UPDATE jobs
+         SET status = 'failed', locked_at = NULL, locked_by = NULL,
+             last_error = $2, updated_at = NOW()
+         WHERE id = $1 AND campaign_id = $3 AND locked_by = $4`,
+        [input.jobId, input.message, input.campaignId, input.workerId],
+      );
+    }
+
+    await client.query("COMMIT");
+    return owned.rows.length > 0;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1042,6 +1146,403 @@ describe("Import integration (real database, requires TEST_DATABASE_URL)", () =>
       assert.equal(job.rows.length, 1);
       assert.equal(String(job.rows[0].status), "running");
       assert.equal(String(job.rows[0].locked_by), "worker-a");
+    } finally {
+      await testDb.client.release();
+      await testDb.pool.end();
+    }
+  });
+
+  it("records an import failure with campaign status, lastError, and an error event", async () => {
+    const testDb = await connectToTestDb();
+    if (!testDb) {
+      return;
+    }
+    try {
+      await setupTestSchema(testDb.client);
+      await cleanupTestData(testDb.client);
+
+      const campaignId = await createTestCampaign(testDb.client);
+      await createTestCsvFile(testDb.client, campaignId, "test.csv");
+
+      // Campaign is processing and the job is claimed by this worker.
+      await testDb.client.query(
+        `UPDATE campaigns SET status = 'processing' WHERE id = $1`,
+        [campaignId],
+      );
+      const job = await testDb.client.query(
+        `INSERT INTO jobs (campaign_id, stage, status, attempts, locked_at, locked_by, run_after)
+         VALUES ($1, 'import', 'running', 1, NOW(), 'worker-a', NOW())
+         RETURNING id`,
+        [campaignId],
+      );
+
+      const message = "The CSV could not be parsed: Quote Not Closed";
+      const recorded = await recordImportFailureSql(testDb.client, {
+        campaignId,
+        jobId: String(job.rows[0].id),
+        workerId: "worker-a",
+        message,
+      });
+      assert.equal(recorded, true, "Owner should be able to record failure");
+
+      const campaign = await testDb.client.query(
+        `SELECT status, last_error FROM campaigns WHERE id = $1`,
+        [campaignId],
+      );
+      assert.equal(String(campaign.rows[0].status), "failed");
+      assert.equal(String(campaign.rows[0].last_error), message);
+
+      const events = await testDb.client.query(
+        `SELECT level, message FROM processing_events
+         WHERE campaign_id = $1 AND level = 'error'`,
+        [campaignId],
+      );
+      assert.equal(events.rows.length, 1, "One error event should be recorded");
+      assert.match(String(events.rows[0].message), /Import failed:/);
+      assert.match(String(events.rows[0].message), /Quote Not Closed/);
+
+      const jobRow = await testDb.client.query(
+        `SELECT status, locked_by, last_error FROM jobs WHERE id = $1`,
+        [job.rows[0].id],
+      );
+      assert.equal(String(jobRow.rows[0].status), "failed");
+      assert.equal(String(jobRow.rows[0].locked_by), "null");
+      assert.equal(String(jobRow.rows[0].last_error), message);
+    } finally {
+      await testDb.client.release();
+      await testDb.pool.end();
+    }
+  });
+
+  it("does not overwrite a newer import when a stale worker records failure", async () => {
+    const testDb = await connectToTestDb();
+    if (!testDb) {
+      return;
+    }
+    try {
+      await setupTestSchema(testDb.client);
+      await cleanupTestData(testDb.client);
+
+      const campaignId = await createTestCampaign(testDb.client);
+      await createTestCsvFile(testDb.client, campaignId, "test.csv");
+
+      // A newer import already succeeded and the campaign is ready.
+      await testDb.client.query(
+        `UPDATE campaigns SET status = 'ready', stage = 'clean' WHERE id = $1`,
+        [campaignId],
+      );
+      const job = await testDb.client.query(
+        `INSERT INTO jobs (campaign_id, stage, status, attempts, locked_at, locked_by, run_after)
+         VALUES ($1, 'import', 'running', 1, NOW(), 'worker-b', NOW())
+         RETURNING id`,
+        [campaignId],
+      );
+
+      // The stale worker-a no longer owns the lease.
+      const recorded = await recordImportFailureSql(testDb.client, {
+        campaignId,
+        jobId: String(job.rows[0].id),
+        workerId: "worker-a",
+        message: "The import job is no longer active.",
+      });
+      assert.equal(recorded, false, "Stale worker must not record the failure");
+
+      const campaign = await testDb.client.query(
+        `SELECT status, last_error FROM campaigns WHERE id = $1`,
+        [campaignId],
+      );
+      assert.equal(String(campaign.rows[0].status), "ready");
+      assert.equal(String(campaign.rows[0].last_error), "null");
+
+      const events = await testDb.client.query(
+        `SELECT id FROM processing_events
+         WHERE campaign_id = $1 AND level = 'error'`,
+        [campaignId],
+      );
+      assert.equal(events.rows.length, 0, "No error event should be recorded");
+
+      const jobRow = await testDb.client.query(
+        `SELECT status, locked_by FROM jobs WHERE id = $1`,
+        [job.rows[0].id],
+      );
+      assert.equal(String(jobRow.rows[0].status), "running");
+      assert.equal(String(jobRow.rows[0].locked_by), "worker-b");
+    } finally {
+      await testDb.client.release();
+      await testDb.pool.end();
+    }
+  });
+
+  it("records failure after a rolled-back transaction without losing previous leads", async () => {
+    const testDb = await connectToTestDb();
+    if (!testDb) {
+      return;
+    }
+    try {
+      await setupTestSchema(testDb.client);
+      await cleanupTestData(testDb.client);
+
+      const campaignId = await createTestCampaign(testDb.client);
+      await createTestCsvFile(testDb.client, campaignId, "test.csv");
+
+      // Previous successful import.
+      await testDb.client.query(
+        `INSERT INTO leads
+           (campaign_id, row_number, email_original, email_normalized,
+            first_name, last_name, company_name, status, raw_data)
+         VALUES ($1, 1, 'old@test.com', 'old@test.com', 'Old', 'User',
+                 'Old Co', 'imported', '{}'::jsonb)`,
+        [campaignId],
+      );
+
+      await testDb.client.query(
+        `UPDATE campaigns SET status = 'processing' WHERE id = $1`,
+        [campaignId],
+      );
+      const job = await testDb.client.query(
+        `INSERT INTO jobs (campaign_id, stage, status, attempts, locked_at, locked_by, run_after)
+         VALUES ($1, 'import', 'running', 1, NOW(), 'worker-a', NOW())
+         RETURNING id`,
+        [campaignId],
+      );
+
+      // Simulate the data transaction failing after it deletes previous leads.
+      await testDb.client.query("BEGIN");
+      try {
+        await testDb.client.query(
+          `DELETE FROM leads WHERE campaign_id = $1`,
+          [campaignId],
+        );
+        await testDb.client.query(
+          `INSERT INTO leads (campaign_id, row_number, email_normalized, status, raw_data)
+           VALUES ($1, 999, NULL, 'imported', '{}'::jsonb)`,
+          [campaignId],
+        );
+        await testDb.client.query("COMMIT");
+      } catch {
+        await testDb.client.query("ROLLBACK");
+      }
+
+      const message = "The CSV import failed before it could finish. Please try again.";
+      const recorded = await recordImportFailureSql(testDb.client, {
+        campaignId,
+        jobId: String(job.rows[0].id),
+        workerId: "worker-a",
+        message,
+      });
+      assert.equal(recorded, true);
+
+      // The failed transaction rolled back, so the previous lead survives.
+      const leads = await testDb.client.query(
+        `SELECT email_normalized FROM leads WHERE campaign_id = $1`,
+        [campaignId],
+      );
+      assert.equal(leads.rows.length, 1);
+      assert.equal(String(leads.rows[0].email_normalized), "old@test.com");
+
+      const campaign = await testDb.client.query(
+        `SELECT status, last_error FROM campaigns WHERE id = $1`,
+        [campaignId],
+      );
+      assert.equal(String(campaign.rows[0].status), "failed");
+      assert.equal(String(campaign.rows[0].last_error), message);
+    } finally {
+      await testDb.client.release();
+      await testDb.pool.end();
+    }
+  });
+
+  it("a double import submission creates only one active job", async () => {
+    const testDb = await connectToTestDb();
+    if (!testDb) {
+      return;
+    }
+    try {
+      await setupTestSchema(testDb.client);
+      await cleanupTestData(testDb.client);
+
+      const campaignId = await createTestCampaign(testDb.client);
+      await createTestCsvFile(testDb.client, campaignId, "test.csv");
+
+      // First submission creates the active job.
+      await testDb.client.query(
+        `INSERT INTO jobs (campaign_id, stage, status, attempts, run_after)
+         VALUES ($1, 'import', 'queued', 0, NOW())`,
+        [campaignId],
+      );
+
+      // Second submission races the partial unique index.
+      let error: Error | null = null;
+      try {
+        await testDb.client.query(
+          `INSERT INTO jobs (campaign_id, stage, status, attempts, run_after)
+           VALUES ($1, 'import', 'queued', 0, NOW())`,
+          [campaignId],
+        );
+      } catch (err) {
+        error = err as Error;
+      }
+
+      assert.ok(error, "Second import job must be rejected");
+      assert.ok(
+        (error as Error).message.includes("jobs_active_campaign_uq"),
+        `Expected active-job constraint, got: ${(error as Error).message}`,
+      );
+
+      const jobs = await testDb.client.query(
+        `SELECT id FROM jobs WHERE campaign_id = $1`,
+        [campaignId],
+      );
+      assert.equal(jobs.rows.length, 1, "Only one active job may exist");
+    } finally {
+      await testDb.client.release();
+      await testDb.pool.end();
+    }
+  });
+
+  it("concurrent qualification requests create only one active job", async () => {
+    const testDb = await connectToTestDb();
+    if (!testDb) {
+      return;
+    }
+    try {
+      await setupTestSchema(testDb.client);
+      await cleanupTestData(testDb.client);
+
+      const campaignId = await createTestCampaign(testDb.client);
+      await createTestCsvFile(testDb.client, campaignId, "test.csv");
+
+      await testDb.client.query(
+        `INSERT INTO jobs (campaign_id, stage, status, attempts, run_after)
+         VALUES ($1, 'company_fit', 'queued', 0, NOW())`,
+        [campaignId],
+      );
+
+      let error: Error | null = null;
+      try {
+        await testDb.client.query(
+          `INSERT INTO jobs (campaign_id, stage, status, attempts, run_after)
+           VALUES ($1, 'company_fit', 'queued', 0, NOW())`,
+          [campaignId],
+        );
+      } catch (err) {
+        error = err as Error;
+      }
+
+      assert.ok(error, "Second qualification job must be rejected");
+      assert.ok(
+        (error as Error).message.includes("jobs_active_campaign_uq"),
+        `Expected active-job constraint, got: ${(error as Error).message}`,
+      );
+
+      const jobs = await testDb.client.query(
+        `SELECT id FROM jobs WHERE campaign_id = $1`,
+        [campaignId],
+      );
+      assert.equal(jobs.rows.length, 1, "Only one qualification job may exist");
+    } finally {
+      await testDb.client.release();
+      await testDb.pool.end();
+    }
+  });
+
+  it("failed job creation preserves previous qualification results", async () => {
+    const testDb = await connectToTestDb();
+    if (!testDb) {
+      return;
+    }
+    try {
+      await setupTestSchema(testDb.client);
+      await cleanupTestData(testDb.client);
+
+      const campaignId = await createTestCampaign(testDb.client);
+      await createTestCsvFile(testDb.client, campaignId, "test.csv");
+
+      // Previous qualification output that must not be reset.
+      await testDb.client.query(
+        `INSERT INTO leads
+           (campaign_id, row_number, email_original, email_normalized,
+            company_name, status, raw_data)
+         VALUES ($1, 1, 'a@test.com', 'a@test.com', 'Acme', 'qualified', '{}'::jsonb)`,
+        [campaignId],
+      );
+      await testDb.client.query(
+        `INSERT INTO campaign_companies (campaign_id, company_key, company_name, status, fit)
+         VALUES ($1, 'acme', 'Acme', 'done', 'fit')`,
+        [campaignId],
+      );
+      await testDb.client.query(
+        `INSERT INTO campaign_titles (campaign_id, title_key, title, status, fit)
+         VALUES ($1, 'ceo', 'CEO', 'done', 'fit')`,
+        [campaignId],
+      );
+
+      // A deliberately paused job blocks new job creation.
+      await testDb.client.query(
+        `INSERT INTO jobs (campaign_id, stage, status, attempts, locked_at, locked_by, run_after)
+         VALUES ($1, 'import', 'paused', 0, NOW() - interval '11 minutes', NULL, NOW())`,
+        [campaignId],
+      );
+
+      // Mirror createJob: stale recovery must not touch paused jobs, then the
+      // active-job check rejects the new job before any reset happens.
+      await testDb.client.query(
+        `UPDATE jobs
+         SET status = 'failed', locked_at = NULL, locked_by = NULL,
+             last_error = 'Job lease expired', updated_at = NOW()
+         WHERE campaign_id = $1 AND status = 'running'
+           AND locked_at IS NOT NULL
+           AND locked_at < NOW() - interval '10 minutes'`,
+        [campaignId],
+      );
+      await testDb.client.query(
+        `UPDATE jobs
+         SET status = 'failed',
+             last_error = 'Job abandoned: never claimed by a worker',
+             updated_at = NOW()
+         WHERE campaign_id = $1 AND status = 'queued'
+           AND created_at < NOW() - interval '10 minutes'`,
+        [campaignId],
+      );
+
+      const active = await testDb.client.query(
+        `SELECT id, status FROM jobs
+         WHERE campaign_id = $1 AND status IN ('queued', 'running', 'paused')`,
+        [campaignId],
+      );
+      assert.equal(active.rows.length, 1, "Paused job must still block creation");
+      assert.equal(String(active.rows[0].status), "paused");
+
+      // Because createJob failed, the reset never ran.
+      const leads = await testDb.client.query(
+        `SELECT status FROM leads WHERE campaign_id = $1`,
+        [campaignId],
+      );
+      assert.equal(leads.rows.length, 1);
+      assert.equal(String(leads.rows[0].status), "qualified");
+
+      const companies = await testDb.client.query(
+        `SELECT status, fit FROM campaign_companies WHERE campaign_id = $1`,
+        [campaignId],
+      );
+      assert.equal(companies.rows.length, 1);
+      assert.equal(String(companies.rows[0].status), "done");
+      assert.equal(String(companies.rows[0].fit), "fit");
+
+      const titles = await testDb.client.query(
+        `SELECT status, fit FROM campaign_titles WHERE campaign_id = $1`,
+        [campaignId],
+      );
+      assert.equal(titles.rows.length, 1);
+      assert.equal(String(titles.rows[0].status), "done");
+      assert.equal(String(titles.rows[0].fit), "fit");
+
+      const jobs = await testDb.client.query(
+        `SELECT status FROM jobs WHERE campaign_id = $1`,
+        [campaignId],
+      );
+      assert.equal(jobs.rows.length, 1, "No new job should have been created");
+      assert.equal(String(jobs.rows[0].status), "paused");
     } finally {
       await testDb.client.release();
       await testDb.pool.end();

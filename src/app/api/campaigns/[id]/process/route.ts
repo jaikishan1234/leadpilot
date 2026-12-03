@@ -4,7 +4,8 @@ import { getCampaignById } from "@/server/db/queries/campaigns";
 import { AppError, jsonError } from "@/server/errors";
 import { assertTrustedOrigin } from "@/server/security/origin";
 import { rateLimitRequest } from "@/server/security/rate-limit";
-import { createJob, claimJob, completeJob } from "@/server/db/queries/jobs";
+import { createJob, claimJob, failUnclaimedJob } from "@/server/db/queries/jobs";
+import { activeJobConflictMessage } from "@/lib/jobs/conflict";
 import { parseCampaignId } from "@/server/validation/campaign";
 import { importCsvForCampaign } from "@/server/import/service";
 
@@ -17,10 +18,11 @@ export const maxDuration = 300;
  *
  * Starts CSV import for a campaign with job-based concurrency protection:
  *
- *   1. Creates a job row (marks any previous active job as failed)
+ *   1. Creates a job row; a live or paused job returns a clean conflict
  *   2. Claims the job lease (prevents concurrent imports for the same campaign)
  *   3. Runs the import synchronously within the request
- *   4. Completes the job as completed or failed
+ *   4. The import service marks the job and campaign completed or failed while
+ *      it still owns the lease
  *
  * The import runs synchronously within maxDuration. For larger files, this
  * would be moved to a background job worker in a later phase.
@@ -31,6 +33,7 @@ export async function POST(
 ) {
   let jobId: string | null = null;
   let workerId: string | null = null;
+  let claimed = false;
 
   try {
     const { id } = await params;
@@ -51,8 +54,7 @@ export async function POST(
       throw new AppError("CAMPAIGN_NOT_FOUND", "Campaign not found.");
     }
 
-    // 1. Create a job. This marks any previous active job for this campaign as
-    //    failed, ensuring only one active job exists at a time.
+    // 1. Create a job. A live or paused job returns a clean CONFLICT error.
     const job = await createJob({
       campaignId,
       stage: "import",
@@ -60,33 +62,25 @@ export async function POST(
     jobId = job.id;
 
     // 2. Claim the job lease. The workerId is a unique identifier for this
-    //    request. If claimJob returns null, another worker already claimed
-    //    the job (concurrent import in progress).
-    workerId = `import-${campaignId}-${Date.now()}`;
-    const claimed = await claimJob(campaignId, workerId);
+    //    request.
+    workerId = `import-${campaignId}-${Date.now()}-${Math.random()
+      .toString(36)
+      .slice(2)}`;
+    claimed = Boolean(await claimJob(campaignId, workerId));
+
     if (!claimed) {
-      await completeJob({
-        jobId,
-        status: "failed",
-        lastError: "An import is already in progress for this campaign.",
-        workerId,
-      });
-      throw new AppError(
-        "INTERNAL_ERROR",
-        "An import is already in progress for this campaign. Please wait for it to finish before retrying.",
+      await failUnclaimedJob(
+        job.id,
+        "An import is already in progress for this campaign.",
       );
+      throw new AppError("CONFLICT", activeJobConflictMessage());
     }
 
-    // 3. Run the import with job context for concurrency protection.
+    // 3. Run the import with job context for concurrency protection. The
+    //    service marks the job and campaign completed or failed while it owns
+    //    the lease.
     const result = await importCsvForCampaign(campaignId, {
       jobId,
-      workerId,
-    });
-
-    // 4. Mark the job as completed.
-    await completeJob({
-      jobId,
-      status: "completed",
       workerId,
     });
 
@@ -107,16 +101,16 @@ export async function POST(
     );
   } catch (error) {
     // Ensure the job is marked as failed on any error.
-    if (jobId && workerId) {
+    // If the job was created but never claimed, fail it safely. Once claimed,
+    // importCsvForCampaign owns failure recording and job completion.
+    if (jobId && !claimed) {
       try {
-        await completeJob({
+        await failUnclaimedJob(
           jobId,
-          status: "failed",
-          lastError: error instanceof Error ? error.message : "Import failed.",
-          workerId,
-        });
+          error instanceof Error ? error.message : "Import failed.",
+        );
       } catch {
-        // Job completion failure is secondary to the original error.
+        // Job cleanup failure is secondary to the original error.
       }
     }
 

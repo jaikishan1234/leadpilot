@@ -1,6 +1,9 @@
 import "server-only";
 
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
+
+import { activeJobConflictMessage, isActiveJobConstraintError } from "@/lib/jobs/conflict";
+import { AppError } from "@/server/errors";
 
 import { getDb } from "../client";
 import {
@@ -98,14 +101,15 @@ export async function releaseJobLock(jobId: string): Promise<void> {
 }
 
 /**
- * Creates a new job for a campaign. Fails if the campaign already has an
- * active (queued/running/paused) job, enforced by the partial unique index.
- * Before inserting, recovers stale jobs whose lease has genuinely expired:
+ * Creates a new job for a campaign. Before inserting, recovers stale jobs
+ * whose lease has genuinely expired:
  *   - running jobs whose locked_at is older than 10 minutes (crashed worker)
  *   - queued jobs whose created_at is older than 10 minutes (never claimed)
  *
- * Paused jobs are never recovered: a paused job is deliberately paused by
- * the user and must be explicitly resumed via resumeJob().
+ * Any remaining active job (queued/running/paused) is a deliberate conflict:
+ * the caller receives an `AppError("CONFLICT")` instead of a raw database
+ * constraint error. Paused jobs are never recovered because a pause is an
+ * explicit user action and must be resumed via resumeJob().
  *
  * The UPDATE statements acquire row locks, serializing against any import
  * transaction holding the same job row via SELECT ... FOR UPDATE. After
@@ -144,16 +148,54 @@ export async function createJob(input: CreateJobInput): Promise<Job> {
         AND created_at < NOW() - INTERVAL '10 minutes'
     `);
 
-    const [job] = await tx
-      .insert(jobs)
-      .values({
-        campaignId: input.campaignId,
-        stage: input.stage,
-        status: "queued",
-        attempts: 0,
-        runAfter: new Date(),
-      })
-      .returning();
+    // A live or paused job still exists after stale recovery. Do not insert a
+    // second active row and do not overwrite a paused job.
+    const [active] = await tx
+      .select({ status: jobs.status })
+      .from(jobs)
+      .where(
+        and(
+          eq(jobs.campaignId, input.campaignId),
+          sql`status in ('queued', 'running', 'paused')`,
+        ),
+      )
+      .limit(1);
+
+    if (active) {
+      throw new AppError(
+        "CONFLICT",
+        activeJobConflictMessage(active.status),
+      );
+    }
+
+    let job: Job | null = null;
+
+    try {
+      const rows = await tx
+        .insert(jobs)
+        .values({
+          campaignId: input.campaignId,
+          stage: input.stage,
+          status: "queued",
+          attempts: 0,
+          runAfter: new Date(),
+        })
+        .returning();
+      job = rows[0] ?? null;
+    } catch (error) {
+      // Close the race between the check above and the insert.
+      if (isActiveJobConstraintError(error)) {
+        throw new AppError("CONFLICT", activeJobConflictMessage());
+      }
+      throw error;
+    }
+
+    if (!job) {
+      throw new AppError(
+        "INTERNAL_ERROR",
+        "The job could not be created. Please try again.",
+      );
+    }
 
     await tx.insert(processingEvents).values({
       campaignId: input.campaignId,
@@ -165,6 +207,35 @@ export async function createJob(input: CreateJobInput): Promise<Job> {
 
     return job;
   });
+}
+
+/**
+ * Marks a queued job as failed when the caller created it but could not claim
+ * it. Guarded on `status = 'queued'` and `locked_by IS NULL`, so it can never
+ * overwrite a lease owned by another worker.
+ */
+export async function failUnclaimedJob(
+  jobId: string,
+  lastError: string,
+): Promise<void> {
+  const db = getDb();
+
+  await db
+    .update(jobs)
+    .set({
+      status: "failed",
+      lockedAt: null,
+      lockedBy: null,
+      lastError: lastError.slice(0, 2_000),
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(jobs.id, jobId),
+        eq(jobs.status, "queued"),
+        isNull(jobs.lockedBy),
+      ),
+    );
 }
 
 /**

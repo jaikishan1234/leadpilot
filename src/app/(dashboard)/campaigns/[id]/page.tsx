@@ -3,12 +3,11 @@ import {
   FileText,
   Info,
   Upload,
-  Play,
 } from "lucide-react";
 import { notFound } from "next/navigation";
-import { startImportFromForm } from "./import-action";
 
 import { StatCard } from "@/components/campaigns/stat-card";
+import { ImportForm } from "@/components/campaigns/import-form";
 import { QualificationRunner } from "@/components/campaigns/qualification-runner";
 import { Alert } from "@/components/ui/alert";
 import { buttonClassName } from "@/components/ui/button";
@@ -89,9 +88,9 @@ export default async function CampaignOverviewPage({
         </Alert>
       ) : null}
 
-      {campaign.status === "failed" ? (
-        <Alert tone="error" title="Import failed">
-          {campaign.lastError ?? "An unknown error occurred."}
+      {campaign.status === "failed" && !campaign.lastError ? (
+        <Alert tone="error" title="Processing failed">
+          An unknown error occurred. Try the step again.
         </Alert>
       ) : null}
 
@@ -155,20 +154,11 @@ export default async function CampaignOverviewPage({
               </p>
             </div>
             {csv ? (
-              <form action={startImportFromForm}>
-                <input name="campaignId" value={campaign.id} hidden />
-                <button
-                  disabled={
-                    campaign.status === "processing" ||
-                    importStarted ||
-                    !inputsReady
-                  }
-                  className={buttonClassName({ variant: "primary", size: "sm" })}
-                >
-                  <Play className="size-3.5" aria-hidden />
-                  {campaign.status === "processing" ? "Importing…" : "Start Import"}
-                </button>
-              </form>
+              <ImportForm
+                campaignId={campaign.id}
+                disabled={importStarted || !inputsReady}
+                running={campaign.status === "processing"}
+              />
             ) : (
               <button
                 disabled

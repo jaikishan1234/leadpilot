@@ -4,9 +4,10 @@
  * Orchestrates the full import pipeline with job-based concurrency protection
  * and CSV replacement race prevention:
  *
- *   1. Retrieve the uploaded CSV for a campaign
- *   2. Verify the import job is still active and owned by this worker
- *   3. Verify the CSV file has not been replaced since import started
+ *   1. Verify the campaign exists
+ *   2. Verify the import job is still active and owned by this worker, then
+ *      mark the campaign `processing`
+ *   3. Retrieve the uploaded CSV and capture its version
  *   4. Read and decode the CSV from storage
  *   5. Parse with csv-parse (parseCsv)
  *   6. Normalize headers/values (normalizeLeads)
@@ -18,7 +19,8 @@
  *      - Update campaign status, stage, and counters
  *      - Save CSV headers and row count to campaign_files
  *      - Record completion event
- *   8. Complete the job (completed or failed)
+ *      - Complete the job while its row lock is still held
+ *   8. On failure, verify ownership and record the failure atomically
  *
  * All database writes happen in a single transaction. The module is
  * server-only and independent of the upload routes.
@@ -37,14 +39,15 @@ import {
   processingEvents,
 } from "@/server/db/schema";
 import { getCampaignById } from "@/server/db/queries/campaigns";
-import {
-  completeJob,
-  lockJob,
-} from "@/server/db/queries/jobs";
+import { lockJob } from "@/server/db/queries/jobs";
 import { parseCsv } from "@/lib/import/csv";
+import {
+  importFailureMessage,
+  STORAGE_READ_FAILURE,
+} from "@/lib/import/failure";
 import { normalizeLeads } from "@/lib/import/normalize";
 import { readStoredFile } from "@/server/storage";
-import { AppError } from "@/server/errors";
+import { AppError, isAppError } from "@/server/errors";
 import {
   ImportIssue,
   mapIssueToInsert,
@@ -79,12 +82,126 @@ export interface ImportCsvResult {
 }
 
 /**
+ * Sets the campaign to `processing` only while this worker still owns the
+ * claimed job. This is a separate committed update so the UI can see the
+ * running state before the longer read/parse/transaction work begins.
+ */
+async function markImportProcessing(
+  campaignId: string,
+  jobContext: ImportJobContext,
+): Promise<void> {
+  const db = getDb();
+
+  await db.transaction(async (tx) => {
+    const owned = await lockJob(tx, {
+      jobId: jobContext.jobId,
+      campaignId,
+      workerId: jobContext.workerId,
+    });
+
+    if (!owned) {
+      throw new AppError(
+        "CONFLICT",
+        "This import is no longer active. Start the import again.",
+      );
+    }
+
+    await tx
+      .update(campaigns)
+      .set({
+        status: "processing",
+        lastError: null,
+        updatedAt: new Date(),
+      })
+      .where(eq(campaigns.id, campaignId));
+  });
+}
+
+function importFailureCopy(error: unknown): string {
+  return isAppError(error)
+    ? importFailureMessage(error.message)
+    : importFailureMessage(null);
+}
+
+/**
+ * Records an import failure atomically, but only if this worker still owns the
+ * job. Verifying ownership inside the same transaction as the campaign update
+ * and job completion prevents a stale worker from overwriting a newer import.
+ *
+ * This must run before any job completion. It intentionally does not call
+ * `completeJob` first: that clears `locked_by`, which would make ownership
+ * impossible to verify.
+ */
+async function recordImportFailure(
+  campaignId: string,
+  jobContext: ImportJobContext,
+  error: unknown,
+): Promise<void> {
+  const db = getDb();
+  const message = importFailureCopy(error);
+
+  try {
+    await db.transaction(async (tx) => {
+      const owned = await lockJob(tx, {
+        jobId: jobContext.jobId,
+        campaignId,
+        workerId: jobContext.workerId,
+      });
+
+      if (!owned) return;
+
+      await tx.insert(processingEvents).values({
+        campaignId,
+        stage: "import",
+        level: "error",
+        message: `Import failed: ${message}`,
+        metadata: {
+          code: isAppError(error) ? error.code : "INTERNAL_ERROR",
+        },
+      });
+
+      await tx
+        .update(campaigns)
+        .set({
+          status: "failed",
+          lastError: message,
+          updatedAt: new Date(),
+        })
+        .where(eq(campaigns.id, campaignId));
+
+      // Complete the job in the same transaction while its row lock is held.
+      await tx.execute(sql`
+        UPDATE jobs
+        SET status = 'failed',
+            locked_at = NULL,
+            locked_by = NULL,
+            last_error = ${message},
+            updated_at = NOW()
+        WHERE id = ${jobContext.jobId}
+          AND campaign_id = ${campaignId}
+          AND locked_by = ${jobContext.workerId}
+      `);
+    });
+  } catch (recordError) {
+    // Failure recording is secondary to the original import error.
+    console.error(
+      `Failed to record import failure for campaign ${campaignId}:`,
+      recordError instanceof Error ? recordError.message : "Unknown error",
+    );
+  }
+}
+
+/**
  * Import the campaign's CSV file into the database.
  *
  * Concurrency protection: requires a job context (jobId + workerId). The job
  * must have been created via `createJob` and claimed via `claimJob` before
- * calling this function. Inside the transaction, we verify the job is still
- * running and owned by this worker, preventing stale workers from committing.
+ * calling this function. Ownership is re-verified inside every transaction,
+ * preventing stale workers from committing.
+ *
+ * Lifecycle: the campaign is marked `processing` only after ownership is
+ * confirmed, transitions to `ready` inside the successful data transaction,
+ * and transitions to `failed` with a user-safe `lastError` if any step throws.
  *
  * CSV replacement safety: captures the `campaign_files.createdAt` timestamp
  * before parsing. Inside the transaction, re-reads the file record and verifies
@@ -97,91 +214,85 @@ export async function importCsvForCampaign(
 ): Promise<ImportCsvResult> {
   const db = getDb();
 
-  // 1. Verify the campaign exists.
-  const campaign = await getCampaignById(campaignId);
-  if (!campaign) {
-    throw new AppError("CAMPAIGN_NOT_FOUND", "Campaign not found.");
-  }
+  try {
+    // 1. Verify the campaign exists.
+    const campaign = await getCampaignById(campaignId);
+    if (!campaign) {
+      throw new AppError("CAMPAIGN_NOT_FOUND", "Campaign not found.");
+    }
 
-  // 2. Retrieve the attached CSV file and capture its creation timestamp for
-  //    replacement race detection.
-  const csvFiles = await db
-    .select()
-    .from(campaignFiles)
-    .where(eq(campaignFiles.campaignId, campaignId));
+    // 2. Confirm ownership and expose a running status before the long work.
+    await markImportProcessing(campaignId, jobContext);
 
-  const csv = csvFiles.find((file) => file.kind === "csv");
-  if (!csv) {
-    throw new AppError(
-      "FILE_NOT_FOUND",
-      "No CSV file is attached to this campaign.",
+    // 3. Retrieve the attached CSV file and capture its creation timestamp for
+    //    replacement race detection.
+    const csvFiles = await db
+      .select()
+      .from(campaignFiles)
+      .where(eq(campaignFiles.campaignId, campaignId));
+
+    const csv = csvFiles.find((file) => file.kind === "csv");
+    if (!csv) {
+      throw new AppError(
+        "FILE_NOT_FOUND",
+        "No CSV file is attached to this campaign.",
+      );
+    }
+
+    const csvCreatedAt = csv.createdAt;
+
+    // 4. Read the CSV content from storage.
+    let csvText: string;
+    try {
+      csvText = await readStoredFile(csv.pathname);
+    } catch {
+      throw new AppError("FILE_NOT_FOUND", STORAGE_READ_FAILURE);
+    }
+
+    // 5. Parse the CSV.
+    const parsed = parseCsv(csvText);
+
+    // File-level parse errors fail the whole import.
+    const fileLevelErrors = parsed.errors.filter((e) => e.rowNumber === null);
+    if (fileLevelErrors.length > 0) {
+      const first = fileLevelErrors[0];
+      throw new AppError(
+        "VALIDATION_ERROR",
+        `The CSV could not be parsed: ${first.message}`,
+      );
+    }
+
+    // 6. Normalize leads.
+    const normalized = normalizeLeads(
+      parsed.rows.map((r) => r.data),
+      parsed.headers,
+      parsed.rows.map((r) => r.rowNumber),
     );
-  }
 
-  const csvCreatedAt = csv.createdAt;
+    // Row-level parse errors become lead_issues.
+    const parseErrorIssues = parsed.errors.map((error) =>
+      mapParseErrorToImportIssue(error),
+    );
 
-  // 3. Read the CSV content from storage.
-  let csvText: string;
-  try {
-    csvText = await readStoredFile(csv.pathname);
-  } catch (error) {
-    await completeJob({
-      jobId: jobContext.jobId,
-      status: "failed",
-      lastError: "Failed to read CSV from storage.",
-      workerId: jobContext.workerId,
-    });
-    throw error;
-  }
+    // All issues (normalization + parse errors).
+    const allIssues: ImportIssue[] = [
+      ...normalized.issues.map((i) => ({
+        rowNumber: i.rowNumber,
+        reason: i.reason,
+        email: i.email,
+        message: i.message,
+      })),
+      ...parseErrorIssues,
+    ];
 
-  // 4. Parse the CSV.
-  const parsed = parseCsv(csvText);
+    // Accepted leads: those with no issues.
+    const acceptedLeads = normalized.leads.filter(
+      (lead) => lead.issues.length === 0,
+    );
 
-  // File-level parse errors fail the whole import.
-  const fileLevelErrors = parsed.errors.filter((e) => e.rowNumber === null);
-  if (fileLevelErrors.length > 0) {
-    const first = fileLevelErrors[0];
-    await completeJob({
-      jobId: jobContext.jobId,
-      status: "failed",
-      lastError: `CSV parse error: ${first.message}`,
-      workerId: jobContext.workerId,
-    });
-    throw new AppError("VALIDATION_ERROR", first.message);
-  }
-
-  // 5. Normalize leads.
-  const normalized = normalizeLeads(
-    parsed.rows.map((r) => r.data),
-    parsed.headers,
-    parsed.rows.map((r) => r.rowNumber),
-  );
-
-  // Row-level parse errors become lead_issues.
-  const parseErrorIssues = parsed.errors.map((error) =>
-    mapParseErrorToImportIssue(error),
-  );
-
-  // All issues (normalization + parse errors).
-  const allIssues: ImportIssue[] = [
-    ...normalized.issues.map((i) => ({
-      rowNumber: i.rowNumber,
-      reason: i.reason,
-      email: i.email,
-      message: i.message,
-    })),
-    ...parseErrorIssues,
-  ];
-
-  // Accepted leads: those with no issues.
-  const acceptedLeads = normalized.leads.filter((lead) => lead.issues.length === 0);
-
-  // 6. Write everything in a single transaction.
-  let result: ImportCsvResult;
-
-  try {
-    result = await db.transaction(async (tx) => {
-      // 6a. Lock the job row and verify ownership. Holding the row lock
+    // 7. Write everything in a single transaction.
+    return await db.transaction(async (tx) => {
+      // 7a. Lock the job row and verify ownership. Holding the row lock
       //     prevents another worker from claiming or invalidating this job
       //     until the import transaction commits or rolls back.
       const currentJob = await lockJob(tx, {
@@ -191,12 +302,12 @@ export async function importCsvForCampaign(
       });
       if (!currentJob) {
         throw new AppError(
-          "INTERNAL_ERROR",
+          "CONFLICT",
           "The import job is no longer active or has been claimed by another worker. Please retry the import.",
         );
       }
 
-      // 6b. Lock the campaign_files CSV row to prevent a replacement race.
+      // 7b. Lock the campaign_files CSV row to prevent a replacement race.
       //     SELECT ... FOR UPDATE blocks concurrent upsertCampaignFile()
       //     transactions until this import commits.
       const result = await tx.execute(sql`
@@ -206,7 +317,10 @@ export async function importCsvForCampaign(
         FOR UPDATE
       `);
 
-      const csvFile = (result.rows[0] as { id: string; created_at: Date; pathname: string } | undefined) ?? null;
+      const csvFile =
+        (result.rows[0] as
+          | { id: string; created_at: Date; pathname: string }
+          | undefined) ?? null;
       if (!csvFile) {
         throw new AppError(
           "FILE_NOT_FOUND",
@@ -227,11 +341,15 @@ export async function importCsvForCampaign(
         );
       }
 
-      // 6c. Replacement safety: clear existing leads and issues in the same
+      // 7c. Replacement safety: clear existing leads and issues in the same
       //     transaction as the new inserts. A re-uploaded CSV never leaves
       //     stale data mixed with the new import.
-      await tx.execute(sql`DELETE FROM leads WHERE campaign_id = ${campaignId}`);
-      await tx.execute(sql`DELETE FROM lead_issues WHERE campaign_id = ${campaignId}`);
+      await tx.execute(
+        sql`DELETE FROM leads WHERE campaign_id = ${campaignId}`,
+      );
+      await tx.execute(
+        sql`DELETE FROM lead_issues WHERE campaign_id = ${campaignId}`,
+      );
       // A new CSV invalidates every derived AI entity and result for this
       // campaign. The cross-campaign ai_cache is keyed by input hash, so it is
       // safe to keep.
@@ -242,7 +360,7 @@ export async function importCsvForCampaign(
         sql`DELETE FROM campaign_titles WHERE campaign_id = ${campaignId}`,
       );
 
-      // 6d. Insert accepted leads in batches.
+      // 7d. Insert accepted leads in batches.
       const leadInserts = acceptedLeads.map((lead) =>
         mapLeadToInsert(
           campaignId,
@@ -251,20 +369,30 @@ export async function importCsvForCampaign(
         ) as typeof leads.$inferInsert,
       );
 
-      for (let offset = 0; offset < leadInserts.length; offset += IMPORT_BATCH_SIZE) {
+      for (
+        let offset = 0;
+        offset < leadInserts.length;
+        offset += IMPORT_BATCH_SIZE
+      ) {
         const batch = leadInserts.slice(offset, offset + IMPORT_BATCH_SIZE);
         await tx
           .insert(leads)
           .values(batch)
-          .onConflictDoNothing({ target: [leads.campaignId, leads.emailNormalized] })
+          .onConflictDoNothing({
+            target: [leads.campaignId, leads.emailNormalized],
+          })
           .returning({ id: leads.id });
       }
 
-      // 6e. Insert issues in batches.
+      // 7e. Insert issues in batches.
       const issueInserts = allIssues.map((issue) =>
         mapIssueToInsert(campaignId, issue) as typeof leadIssues.$inferInsert,
       );
-      for (let offset = 0; offset < issueInserts.length; offset += IMPORT_BATCH_SIZE) {
+      for (
+        let offset = 0;
+        offset < issueInserts.length;
+        offset += IMPORT_BATCH_SIZE
+      ) {
         const batch = issueInserts.slice(offset, offset + IMPORT_BATCH_SIZE);
         await tx
           .insert(leadIssues)
@@ -279,7 +407,7 @@ export async function importCsvForCampaign(
           .returning({ id: leadIssues.id });
       }
 
-      // 6f. Recalculate authoritative counters from actual database results,
+      // 7f. Recalculate authoritative counters from actual database results,
       //     not from in-memory stats (which may overcount if ON CONFLICT
       //     skipped rows).
       const [leadCountRow] = await tx
@@ -298,7 +426,7 @@ export async function importCsvForCampaign(
         issueCounts[row.reason ?? "unknown"] = Number(row.count);
       }
 
-      // 6g. Update campaign counters from authoritative DB results.
+      // 7g. Update campaign counters from authoritative DB results.
       await tx
         .update(campaigns)
         .set({
@@ -326,7 +454,7 @@ export async function importCsvForCampaign(
         })
         .where(eq(campaigns.id, campaignId));
 
-      // 6h. Save CSV headers and row count to campaign_files.
+      // 7h. Save CSV headers and row count to campaign_files.
       await tx
         .update(campaignFiles)
         .set({
@@ -335,7 +463,7 @@ export async function importCsvForCampaign(
         })
         .where(eq(campaignFiles.campaignId, campaignId));
 
-      // 6i. Record completion event inside the transaction.
+      // 7i. Record completion event inside the transaction.
       await tx.insert(processingEvents).values({
         campaignId,
         stage: "import",
@@ -351,6 +479,21 @@ export async function importCsvForCampaign(
         },
       });
 
+      // 7j. Complete the job in the same transaction that wrote the data.
+      //     The row lock from `lockJob` is still held, so this cannot race a
+      //     newer import.
+      await tx.execute(sql`
+        UPDATE jobs
+        SET status = 'completed',
+            locked_at = NULL,
+            locked_by = NULL,
+            last_error = NULL,
+            updated_at = NOW()
+        WHERE id = ${jobContext.jobId}
+          AND campaign_id = ${campaignId}
+          AND locked_by = ${jobContext.workerId}
+      `);
+
       return {
         campaignId,
         totalRows: normalized.stats.totalRows,
@@ -361,52 +504,12 @@ export async function importCsvForCampaign(
         parseErrors: issueCounts["parse_error"] ?? 0,
       };
     });
-
-    // 6j. Job completed successfully - mark it as completed outside the
-    //     transaction.
-    await completeJob({
-      jobId: jobContext.jobId,
-      status: "completed",
-      workerId: jobContext.workerId,
-    });
   } catch (error) {
-    // Mark the job as failed so it can be retried, only if we still own it.
-    try {
-      await completeJob({
-        jobId: jobContext.jobId,
-        status: "failed",
-        lastError: error instanceof Error ? error.message : "Import failed.",
-        workerId: jobContext.workerId,
-      });
-    } catch {
-      // Job completion failure is secondary to the original error.
-    }
-
-    // Only update campaign status if this job is still the active owner.
-    // A newer import may have already succeeded; don't overwrite its state.
-    const stillOwnsJob = await lockJob(db, {
-      jobId: jobContext.jobId,
-      campaignId,
-      workerId: jobContext.workerId,
-    });
-    if (stillOwnsJob) {
-      await db.insert(processingEvents).values({
-        campaignId,
-        stage: "import",
-        level: "error",
-        message: `Import failed: ${error instanceof Error ? error.message : String(error)}`,
-      });
-      await db
-        .update(campaigns)
-        .set({
-          status: "failed",
-          lastError: error instanceof Error ? error.message : "Import failed.",
-          updatedAt: new Date(),
-        })
-        .where(eq(campaigns.id, campaignId));
-    }
+    console.error(
+      `CSV import failed for campaign ${campaignId}:`,
+      error instanceof Error ? error.message : "Unknown error",
+    );
+    await recordImportFailure(campaignId, jobContext, error);
     throw error;
   }
-
-  return result;
 }

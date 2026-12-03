@@ -1,104 +1,134 @@
 "use server";
 
-import { createJob, claimJob, completeJob } from "@/server/db/queries/jobs";
-import { importCsvForCampaign } from "@/server/import/service";
+import { revalidatePath } from "next/cache";
+
+import { createJob, claimJob, failUnclaimedJob } from "@/server/db/queries/jobs";
+import {
+  importCsvForCampaign,
+  type ImportCsvResult,
+} from "@/server/import/service";
 import { getCampaignById } from "@/server/db/queries/campaigns";
 import { isDatabaseConfigured } from "@/lib/env";
-import { AppError } from "@/server/errors";
+import { activeJobConflictMessage } from "@/lib/jobs/conflict";
+import {
+  actionFailure,
+  AppError,
+  type ActionResult,
+} from "@/server/errors";
+import { campaignIdSchema } from "@/server/validation/campaign";
+
+/** State shape used by `useActionState` on the overview import form. */
+export type ImportActionResult = ActionResult<ImportCsvResult> | null;
+
+function assertDatabaseConfigured(): void {
+  if (!isDatabaseConfigured()) {
+    throw new AppError(
+      "DATABASE_NOT_CONFIGURED",
+      "The database is not configured. Add DATABASE_URL and run migrations.",
+    );
+  }
+}
+
+function assertCampaignId(value: string): string {
+  const parsed = campaignIdSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new AppError("VALIDATION_ERROR", "Invalid campaign id.");
+  }
+  return parsed.data;
+}
 
 /**
  * Server Action: start CSV import for a campaign with job-based concurrency
  * protection.
  *
- * Called from the campaign overview page. Runs the import synchronously;
- * for production-scale files this should be moved to a background job.
+ * Called from the campaign overview page. The import runs synchronously, while
+ * `importCsvForCampaign` owns the campaign's `processing`/`ready`/`failed`
+ * transitions and job completion. This wrapper only creates and claims the job.
  */
 export async function startCampaignImport(
   campaignId: string,
-): Promise<{ ok: true; stats: Awaited<ReturnType<typeof importCsvForCampaign>> } | { ok: false; error: string }> {
-  let jobId: string | null = null;
-  let workerId: string | null = null;
-
+): Promise<ActionResult<ImportCsvResult>> {
   try {
-    if (!isDatabaseConfigured()) {
-      throw new AppError(
-        "DATABASE_NOT_CONFIGURED",
-        "The database is not configured.",
-      );
-    }
+    assertDatabaseConfigured();
+    const id = assertCampaignId(campaignId);
 
-    const campaign = await getCampaignById(campaignId);
+    const campaign = await getCampaignById(id);
     if (!campaign) {
       throw new AppError("CAMPAIGN_NOT_FOUND", "Campaign not found.");
     }
 
-    // 1. Create a job. Marks any previous active job for this campaign as failed.
+    // 1. Create a job. A live or paused job produces a CONFLICT AppError
+    //    instead of a raw unique-constraint failure.
     const job = await createJob({
-      campaignId,
+      campaignId: id,
       stage: "import",
     });
-    jobId = job.id;
 
-    // 2. Claim the job lease.
-    workerId = `import-${campaignId}-${Date.now()}`;
-    const claimed = await claimJob(campaignId, workerId);
+    // 2. Claim the job lease. If this unexpectedly fails, fail the queued job
+    //    we just created without touching a lease owned by another worker.
+    const workerId = `import-${id}-${Date.now()}-${Math.random()
+      .toString(36)
+      .slice(2)}`;
+
+    let claimed;
+    try {
+      claimed = await claimJob(id, workerId);
+    } catch (error) {
+      await failUnclaimedJob(job.id, "The import could not be started.");
+      throw error;
+    }
+
     if (!claimed) {
-      await completeJob({
-        jobId,
-        status: "failed",
-        lastError: "An import is already in progress for this campaign.",
-        workerId,
-      });
-      return {
-        ok: false,
-        error: "An import is already in progress for this campaign. Please wait for it to finish before retrying.",
-      };
+      await failUnclaimedJob(
+        job.id,
+        "An import is already in progress for this campaign.",
+      );
+      throw new AppError("CONFLICT", activeJobConflictMessage());
     }
 
-    // 3. Run the import with job context for concurrency protection.
-    const result = await importCsvForCampaign(campaignId, {
-      jobId,
+    // 3. Run the import. The service completes the job on success or failure
+    //    only while this worker still owns the lease.
+    const result = await importCsvForCampaign(id, {
+      jobId: job.id,
       workerId,
     });
 
-    // 4. Mark the job as completed.
-    await completeJob({
-      jobId,
-      status: "completed",
-      workerId,
-    });
-
-    return { ok: true, stats: result };
+    return { ok: true, data: result };
   } catch (error) {
-    // Ensure the job is marked as failed on any error.
-    if (jobId && workerId) {
-      try {
-        await completeJob({
-          jobId,
-          status: "failed",
-          lastError: error instanceof Error ? error.message : "Import failed.",
-          workerId,
-        });
-      } catch {
-        // Job completion failure is secondary to the original error.
-      }
-    }
-
-    return {
-      ok: false,
-      error: error instanceof Error ? error.message : "Import failed.",
-    };
+    return actionFailure(error);
   }
 }
 
 /**
- * Server Action wrapper for use as a Next.js form action. Extracts the
- * campaign id from FormData and delegates to startCampaignImport.
+ * Server Action wrapper for use with `useActionState` on a `<form>`.
+ * Returns a user-safe success or failure state and revalidates the pages the
+ * import affects.
  */
-export async function startImportFromForm(formData: FormData): Promise<void> {
-  const campaignId = formData.get("campaignId");
-  if (typeof campaignId !== "string") {
-    throw new Error("Missing campaign id.");
+export async function startImportFromForm(
+  _previousState: ImportActionResult,
+  formData: FormData,
+): Promise<ImportActionResult> {
+  const rawCampaignId = formData.get("campaignId");
+  if (typeof rawCampaignId !== "string" || !rawCampaignId) {
+    return {
+      ok: false,
+      error: { code: "VALIDATION_ERROR", message: "Missing campaign id." },
+    };
   }
-  await startCampaignImport(campaignId);
+
+  let campaignId: string;
+  try {
+    campaignId = assertCampaignId(rawCampaignId);
+  } catch (error) {
+    return actionFailure(error);
+  }
+
+  const result = await startCampaignImport(campaignId);
+
+  revalidatePath("/campaigns");
+  revalidatePath(`/campaigns/${campaignId}`);
+  revalidatePath(`/campaigns/${campaignId}/leads`);
+  revalidatePath(`/campaigns/${campaignId}/files`);
+
+  return result;
 }

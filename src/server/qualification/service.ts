@@ -28,6 +28,7 @@ import {
   claimJobForTick,
   completeJob,
   createJob,
+  failUnclaimedJob,
   getActiveJob,
   releaseJobForTick,
 } from "@/server/db/queries/jobs";
@@ -58,7 +59,7 @@ import {
   type TitleClassificationUpdate,
 } from "@/server/db/queries/qualification";
 import type { Campaign, CampaignCompany, NewAiCacheEntry } from "@/server/db/schema";
-import { AppError } from "@/server/errors";
+import { AppError, isAppError } from "@/server/errors";
 
 /* -------------------------------------------------------------------------- */
 /* Shared types and helpers                                                    */
@@ -292,19 +293,35 @@ export async function startQualification(
     icpHash: computeIcpHash(icp),
   });
 
-  await resetQualificationResults(campaignId);
-  await prepareQualificationEntities(campaignId);
-  await queueQualificationRun({
-    campaignId,
-    companyPromptUsed,
-    titlePromptUsed,
-    promptHashUsed: promptHash,
-    promptHash,
-    llmModelUsed: model,
-  });
-  await refreshQualificationCounters(campaignId);
+  // Create the job before touching previous results. If a job cannot be
+  // created (for example, a live or paused job exists), the previous
+  // qualification results stay intact.
+  const job = await createJob({ campaignId, stage: "company_fit" });
 
-  await createJob({ campaignId, stage: "company_fit" });
+  try {
+    await resetQualificationResults(campaignId);
+    await prepareQualificationEntities(campaignId);
+    await queueQualificationRun({
+      campaignId,
+      companyPromptUsed,
+      titlePromptUsed,
+      promptHashUsed: promptHash,
+      promptHash,
+      llmModelUsed: model,
+    });
+    await refreshQualificationCounters(campaignId);
+  } catch (error) {
+    // Only expected AppError messages are safe to persist/display. A raw
+    // database or queue error is reduced to a generic message so internals do
+    // not leak through the campaign's lastError.
+    const message = isAppError(error)
+      ? error.message
+      : "Qualification could not be started. Please try again.";
+
+    await failUnclaimedJob(job.id, message);
+    await markCampaignFailed(campaignId, message);
+    throw error;
+  }
 
   const refreshed = await getCampaignById(campaignId);
   if (!refreshed) {
