@@ -4,6 +4,7 @@ import { and, asc, eq } from "drizzle-orm";
 
 import { FILE_KIND_RULES, type CampaignFileKind } from "@/lib/file-rules";
 
+import { acquireCampaignLockAndAssertNoActiveJob } from "./advisory-lock";
 import { getDb } from "../client";
 import {
   campaignFiles,
@@ -78,6 +79,11 @@ export async function upsertCampaignFile(
   const label = FILE_KIND_RULES[input.kind].label;
 
   return db.transaction(async (tx) => {
+    // Acquire a transaction-scoped campaign advisory lock and assert no active
+    // job exists before mutating files, so file replacement cannot race with
+    // job startup.
+    await acquireCampaignLockAndAssertNoActiveJob(tx, input.campaignId);
+
     const [existing] = await tx
       .select({ pathname: campaignFiles.pathname })
       .from(campaignFiles)
@@ -149,6 +155,11 @@ export async function deleteCampaignFile(
   const label = FILE_KIND_RULES[kind].label;
 
   return db.transaction(async (tx) => {
+    // Acquire a transaction-scoped campaign advisory lock and assert no active
+    // job exists before deleting a file, so file deletion cannot race with
+    // job startup.
+    await acquireCampaignLockAndAssertNoActiveJob(tx, campaignId);
+
     const [existing] = await tx
       .select({ pathname: campaignFiles.pathname })
       .from(campaignFiles)

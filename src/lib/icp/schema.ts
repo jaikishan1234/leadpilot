@@ -114,3 +114,66 @@ export function isIcpUsable(data: IcpData): boolean {
     data.primaryBuyerTitles.length > 0
   );
 }
+
+/**
+ * Return actionable usability issues for an ICP, or an empty array when the
+ * ICP is usable for qualification. Reuses the same checks as `isIcpUsable`
+ * so the two stay in sync. Each issue names the missing field and what to
+ * supply, so the user can fix the ICP PDF or re-extract it.
+ */
+export function findIcpUsabilityIssues(data: IcpData): {
+  field: keyof IcpData | "general";
+  message: string;
+}[] {
+  const issues: { field: keyof IcpData | "general"; message: string }[] = [];
+
+  if (!data.companyDescription?.trim()) {
+    issues.push({
+      field: "companyDescription",
+      message:
+        "The ICP is missing a company description. Re-extract the ICP PDF or edit the prompts to supply one.",
+    });
+  }
+
+  if (!data.segment?.trim() && data.bestFitSegments.length === 0) {
+    issues.push({
+      field: "segment",
+      message:
+        "The ICP is missing a target segment or best-fit segments. Re-extract the ICP PDF to include them.",
+    });
+  }
+
+  if (!data.industry?.trim()) {
+    issues.push({
+      field: "industry",
+      message:
+        "The ICP is missing an industry. Re-extract the ICP PDF or edit the prompts to supply one.",
+    });
+  }
+
+  if (data.headcountRanges.length === 0) {
+    issues.push({
+      field: "headcountRanges",
+      message:
+        "The ICP is missing target headcount ranges. Re-extract the ICP PDF to include them.",
+    });
+  }
+
+  if (data.targetLocations.length === 0) {
+    issues.push({
+      field: "targetLocations",
+      message:
+        "The ICP is missing target locations. Re-extract the ICP PDF to include them.",
+    });
+  }
+
+  if (data.primaryBuyerTitles.length === 0) {
+    issues.push({
+      field: "primaryBuyerTitles",
+      message:
+        "The ICP is missing primary buyer titles. Re-extract the ICP PDF to include them.",
+    });
+  }
+
+  return issues;
+}

@@ -7,6 +7,7 @@
  */
 
 import { hashObject, sha256 } from "../hash.ts";
+import { AI_SCHEMA_VERSION } from "../ai/schema-version.ts";
 import type { IcpData } from "./schema.ts";
 
 export const PROMPT_SCHEMA_VERSION = "v1";
@@ -124,7 +125,7 @@ export function computePromptHash(input: {
       input.companyPrompt.trim(),
       input.titlePrompt.trim(),
       input.model,
-      input.schemaVersion ?? PROMPT_SCHEMA_VERSION,
+      input.schemaVersion ?? AI_SCHEMA_VERSION,
       input.icpHash,
     ].join("\n---\n"),
   );

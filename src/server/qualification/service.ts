@@ -12,7 +12,7 @@ import {
   effectiveTitlePrompt,
   stagePromptHash,
 } from "@/lib/icp/prompts";
-import { icpDataSchema, type IcpData } from "@/lib/icp/schema";
+import { findIcpUsabilityIssues, icpDataSchema, type IcpData } from "@/lib/icp/schema";
 import { classifyBatch, getLlmModel, LlmRequestError } from "@/server/ai/gemini";
 import {
   ClassificationValidationError,
@@ -283,6 +283,20 @@ export async function startQualification(
   }
 
   const icp = readIcp(campaign);
+
+  // Block qualification when the ICP is unusable or effectively empty, before
+  // creating a job or resetting previous results. Preserve existing extraction
+  // warnings; do not silently override a failed extraction.
+  const usabilityIssues = findIcpUsabilityIssues(icp);
+  if (usabilityIssues.length > 0) {
+    throw new AppError(
+      "VALIDATION_ERROR",
+      "Cannot start qualification: the ICP is not usable. " +
+        usabilityIssues.map((issue) => issue.message).join(" "),
+      { issues: usabilityIssues },
+    );
+  }
+
   const model = getLlmModel();
   const companyPromptUsed = effectiveCompanyPrompt(companyBody);
   const titlePromptUsed = effectiveTitlePrompt(titleBody);

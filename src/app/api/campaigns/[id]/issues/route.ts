@@ -4,6 +4,7 @@ import { getCampaignById } from "@/server/db/queries/campaigns";
 import { listIssues } from "@/server/db/queries/issues";
 import { AppError, jsonError } from "@/server/errors";
 import { parseCampaignId } from "@/server/validation/campaign";
+import { issueReasonSchema } from "@/lib/validation/enum-filters";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -38,11 +39,29 @@ export async function GET(
     const pageSize = url.searchParams.get("pageSize");
     const reason = url.searchParams.get("reason");
 
+    let reasonValue:
+      | "blank_email"
+      | "malformed_email"
+      | "duplicate_email"
+      | "parse_error"
+      | undefined;
+
+    if (reason !== null) {
+      const parsed = issueReasonSchema.safeParse(reason);
+      if (!parsed.success) {
+        throw new AppError(
+          "VALIDATION_ERROR",
+          `Invalid reason filter: ${reason}.`,
+        );
+      }
+      reasonValue = parsed.data;
+    }
+
     const result = await listIssues({
       campaignId,
       page: page ? Number(page) : undefined,
       pageSize: pageSize ? Number(pageSize) : undefined,
-      reason: reason as "blank_email" | "malformed_email" | "duplicate_email" | "parse_error" | undefined,
+      reason: reasonValue,
     });
 
     return Response.json(

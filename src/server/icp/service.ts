@@ -22,6 +22,7 @@ import {
   updateCampaignIcp,
   updateCampaignPrompts,
 } from "@/server/db/queries/campaigns";
+import { getActiveJob } from "@/server/db/queries/jobs";
 import { getCampaignFile } from "@/server/db/queries/files";
 import type { Campaign } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
@@ -205,6 +206,17 @@ export async function extractIcpForCampaign(
   const campaign = await getCampaignById(campaignId);
   if (!campaign) {
     throw new AppError("CAMPAIGN_NOT_FOUND", "Campaign not found.");
+  }
+
+  // Fail fast if an import or qualification job is active, before doing any
+  // file I/O or extraction work. The persistence stage is separately guarded
+  // by the advisory lock in updateCampaignIcp().
+  const activeJob = await getActiveJob(campaignId);
+  if (activeJob) {
+    throw new AppError(
+      "CONFLICT",
+      "Cannot extract ICP while an import or qualification job is in progress. Wait for it to finish and try again.",
+    );
   }
 
   const file = await getCampaignFile(campaignId, "icp");

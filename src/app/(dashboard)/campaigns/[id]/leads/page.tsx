@@ -149,23 +149,15 @@ export default async function CampaignLeadsPage({
     100,
   );
 
-  let leadsData;
-  try {
-    leadsData = await listLeads({
-      campaignId: campaign.id,
-      page: Math.max(Number(page) || 1, 1),
-      pageSize: safePageSize,
-      ...filters,
-    });
-  } catch {
-    leadsData = {
-      leads: [],
-      total: 0,
-      page: 1,
-      pageSize: DEFAULT_PAGE_SIZE,
-      totalPages: 0,
-    };
-  }
+  // Database/query failures are not swallowed into empty results. They
+  // propagate to the Next.js error boundary (error.tsx) so they are
+  // distinguishable from a genuinely empty campaign.
+  const leadsData = await listLeads({
+    campaignId: campaign.id,
+    page: Math.max(Number(page) || 1, 1),
+    pageSize: safePageSize,
+    ...filters,
+  });
 
   function pageLink(targetPage: number): string {
     const query = new URLSearchParams();

@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const AI_SCHEMA_VERSION = "v1";
+export { AI_SCHEMA_VERSION } from "../../lib/ai/schema-version.ts";
 
 /**
  * The single classification shape used by both company fit and title fit.

@@ -2,6 +2,7 @@ import "server-only";
 
 import { desc, eq } from "drizzle-orm";
 
+import { acquireCampaignLockAndAssertNoActiveJob } from "./advisory-lock";
 import { getDb } from "../client";
 import {
   campaignFiles,
@@ -73,34 +74,41 @@ export async function updateCampaignIcp(
 ): Promise<Campaign | null> {
   const db = getDb();
 
-  const [campaign] = await db
-    .update(campaigns)
-    .set({
-      icpText: input.icpText,
-      icpData: input.icpData,
-      targetSegment: input.targetSegment,
-      icpWarnings: input.icpWarnings,
-      ...(input.companyPrompt !== undefined
-        ? { companyPrompt: input.companyPrompt }
-        : {}),
-      ...(input.titlePrompt !== undefined
-        ? { titlePrompt: input.titlePrompt }
-        : {}),
-      ...(input.promptHash !== undefined
-        ? { promptHash: input.promptHash }
-        : {}),
-      ...(input.promptVersion !== undefined
-        ? { promptVersion: input.promptVersion }
-        : {}),
-      ...(input.promptsDirty !== undefined
-        ? { promptsDirty: input.promptsDirty }
-        : {}),
-      updatedAt: new Date(),
-    })
-    .where(eq(campaigns.id, campaignId))
-    .returning();
+  return db.transaction(async (tx) => {
+    // Acquire a transaction-scoped campaign advisory lock and assert no active
+    // job exists before persisting ICP data, so ICP extraction cannot race
+    // with job startup or overwrite results mid-run.
+    await acquireCampaignLockAndAssertNoActiveJob(tx, campaignId);
 
-  return campaign ?? null;
+    const [campaign] = await tx
+      .update(campaigns)
+      .set({
+        icpText: input.icpText,
+        icpData: input.icpData,
+        targetSegment: input.targetSegment,
+        icpWarnings: input.icpWarnings,
+        ...(input.companyPrompt !== undefined
+          ? { companyPrompt: input.companyPrompt }
+          : {}),
+        ...(input.titlePrompt !== undefined
+          ? { titlePrompt: input.titlePrompt }
+          : {}),
+        ...(input.promptHash !== undefined
+          ? { promptHash: input.promptHash }
+          : {}),
+        ...(input.promptVersion !== undefined
+          ? { promptVersion: input.promptVersion }
+          : {}),
+        ...(input.promptsDirty !== undefined
+          ? { promptsDirty: input.promptsDirty }
+          : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(campaigns.id, campaignId))
+      .returning();
+
+    return campaign ?? null;
+  });
 }
 
 export interface CampaignPromptUpdate {

@@ -4,6 +4,7 @@ import { getCampaignById } from "@/server/db/queries/campaigns";
 import { listLeads } from "@/server/db/queries/leads";
 import { AppError, jsonError } from "@/server/errors";
 import { parseCampaignId } from "@/server/validation/campaign";
+import { leadStatusSchema } from "@/lib/validation/enum-filters";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -41,24 +42,37 @@ export async function GET(
     const status = url.searchParams.get("status");
     const q = url.searchParams.get("q");
 
+    let statusValue:
+      | "imported"
+      | "company_fit"
+      | "company_no_fit"
+      | "title_fit"
+      | "title_no_fit"
+      | "qualified"
+      | "dropped_personal_email"
+      | "dropped_domain_mismatch"
+      | "dropped_domain_unverifiable"
+      | "error"
+      | undefined;
+
+    if (status !== null) {
+      const parsed = leadStatusSchema.safeParse(status);
+      if (!parsed.success) {
+        throw new AppError(
+          "VALIDATION_ERROR",
+          `Invalid status filter: ${status}.`,
+        );
+      }
+      statusValue = parsed.data;
+    }
+
     const result = await listLeads({
       campaignId,
       page: page ? Number(page) : undefined,
       pageSize: pageSize ? Number(pageSize) : undefined,
       companyFit: companyFit === "fit" || companyFit === "no_fit" ? companyFit : undefined,
       titleFit: titleFit === "fit" || titleFit === "no_fit" ? titleFit : undefined,
-      status: (status ?? undefined) as
-        | "imported"
-        | "company_fit"
-        | "company_no_fit"
-        | "title_fit"
-        | "title_no_fit"
-        | "qualified"
-        | "dropped_personal_email"
-        | "dropped_domain_mismatch"
-        | "dropped_domain_unverifiable"
-        | "error"
-        | undefined,
+      status: statusValue,
       q: q ?? undefined,
     });
 

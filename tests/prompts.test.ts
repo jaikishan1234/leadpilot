@@ -9,6 +9,7 @@ import {
   stagePromptHash,
 } from "../src/lib/icp/prompts.ts";
 import { icpDataSchema } from "../src/lib/icp/schema.ts";
+import { AI_SCHEMA_VERSION } from "../src/lib/ai/schema-version.ts";
 
 const ICP = icpDataSchema.parse({
   organization: "Roister",
@@ -79,6 +80,28 @@ describe("Prompt generation", () => {
     assert.notEqual(
       computePromptHash(base),
       computePromptHash({ ...base, icpHash: "different-icp" }),
+    );
+  });
+
+  it("includes the AI schema version in the prompt hash", () => {
+    const base = {
+      companyPrompt: "company",
+      titlePrompt: "title",
+      model: "gemini-3.5-flash-lite",
+      icpHash: computeIcpHash(ICP),
+    };
+
+    // The default schema version is AI_SCHEMA_VERSION.
+    assert.equal(
+      computePromptHash(base),
+      computePromptHash({ ...base, schemaVersion: AI_SCHEMA_VERSION }),
+    );
+
+    // Changing the AI schema version changes the hash, invalidating cached
+    // results produced under the older schema.
+    assert.notEqual(
+      computePromptHash({ ...base, schemaVersion: "v1" }),
+      computePromptHash({ ...base, schemaVersion: "v2" }),
     );
   });
 

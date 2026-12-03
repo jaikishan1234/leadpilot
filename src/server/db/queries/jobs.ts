@@ -3,6 +3,7 @@ import "server-only";
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 
 import { activeJobConflictMessage, isActiveJobConstraintError } from "@/lib/jobs/conflict";
+import { acquireCampaignLockAndAssertNoActiveJob } from "./advisory-lock";
 import { AppError } from "@/server/errors";
 
 import { getDb } from "../client";
@@ -121,6 +122,10 @@ export async function createJob(input: CreateJobInput): Promise<Job> {
   const db = getDb();
 
   return db.transaction(async (tx) => {
+    // Acquire a transaction-scoped campaign advisory lock so that job creation
+    // serializes against concurrent file/ICP mutations on the same campaign.
+    await acquireCampaignLockAndAssertNoActiveJob(tx, input.campaignId);
+
     // Recover expired running jobs: worker crashed and lease expired.
     // The row lock serializes against concurrent import transactions.
     await tx.execute(sql`
