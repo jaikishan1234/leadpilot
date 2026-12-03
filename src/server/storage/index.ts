@@ -1,8 +1,8 @@
 import "server-only";
 
 import { getEnv, isBlobConfigured } from "@/lib/env";
-import { readBlobContent } from "./blob";
-import { readLocalContent } from "./local";
+import { readBlobBytes, readBlobContent } from "./blob";
+import { readLocalBytes, readLocalContent } from "./local";
 
 export type StorageMode = "blob" | "local" | "unconfigured";
 
@@ -35,6 +35,23 @@ export async function readStoredFile(pathname: string): Promise<string> {
 
   if (mode === "local") {
     return readLocalContent(pathname);
+  }
+
+  throw new Error("File storage is not configured.");
+}
+
+/** Reads the full bytes of a stored file (PDF extraction). */
+export async function readStoredFileBytes(
+  pathname: string,
+): Promise<Uint8Array> {
+  const mode = getStorageMode();
+
+  if (mode === "blob") {
+    return readBlobBytes(pathname);
+  }
+
+  if (mode === "local") {
+    return readLocalBytes(pathname);
   }
 
   throw new Error("File storage is not configured.");

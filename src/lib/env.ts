@@ -28,7 +28,7 @@ export const envSchema = z.object({
   LLM_BASE_URL: z
     .url()
     .default("https://generativelanguage.googleapis.com/v1beta/openai/"),
-  LLM_MODEL: z.string().min(1).default("gemini-2.5-flash"),
+  LLM_MODEL: z.string().min(1).default("gemini-3.5-flash-lite"),
 
   // QStash (durable worker ticks).
   QSTASH_TOKEN: z.string().min(1).optional(),

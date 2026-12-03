@@ -2,12 +2,13 @@
  * Lead normalization for CSV imports.
  *
  * Maps CSV header aliases to canonical lead fields, normalizes and validates
- * values, and flags blank/malformed/duplicate emails. Pure and independent of
- * database access.
+ * values, flags blank/malformed/duplicate emails, and produces cleaned
+ * person/company names. Pure and independent of database access.
  */
 
 import { canonicalHeaderKey } from "./headers.ts";
 import type { CsvRow } from "./csv.ts";
+import { cleanCompanyName, cleanPersonName } from "./clean.ts";
 
 /* ------------------------------------------------------------------ */
 /* Canonical field names                                              */
@@ -18,6 +19,8 @@ import type { CsvRow } from "./csv.ts";
  * `leads` schema where practical (`rawData` carries the full original row).
  */
 export interface NormalizedLead {
+  /** 1-based spreadsheet row number (header = 1). */
+  rowNumber: number;
   /** Original (trimmed) email value from the CSV. */
   email: string | null;
   /** Trimmed and lowercased email. `null` when blank or absent. */
@@ -27,16 +30,39 @@ export interface NormalizedLead {
   firstName: string | null;
   lastName: string | null;
   fullName: string | null;
+  cleanedFirstName: string | null;
+  cleanedLastName: string | null;
+  cleanedFullName: string | null;
   title: string | null;
+  seniority: string | null;
+  department: string | null;
   company: string | null;
+  companyNameForEmails: string | null;
+  cleanedCompanyName: string | null;
   website: string | null;
   companyDomain: string | null;
   industry: string | null;
+  industryTags: string | null;
+  productsServices: string | null;
+  companyDescription: string | null;
+  companySeoDescription: string | null;
+  /** Person location (from Country/State/City). */
+  personCountry: string | null;
+  personState: string | null;
+  personCity: string | null;
+  /** Company location (from Company Country/State/City). */
+  companyCountry: string | null;
+  companyState: string | null;
+  companyCity: string | null;
+  /** Backwards-compatible generic location (person first, then company). */
   country: string | null;
   state: string | null;
   city: string | null;
   employeeCount: number | null;
   employeeCountRange: string | null;
+  annualRevenue: string | null;
+  totalFunding: string | null;
+  lastFundingType: string | null;
   linkedinUrl: string | null;
   /** The original CSV row, keyed by original (trimmed) header name. */
   rawData: Record<string, string>;
@@ -91,8 +117,7 @@ export interface NormalizeResult {
  * removed. Matching is therefore case-insensitive and tolerant of spaces,
  * underscores, hyphens, and periods.
  *
- * Priority breaks ties when several aliases match the same header (e.g.
- * "Company Name" outranks the generic "Company").
+ * Priority breaks ties when several aliases match the same header.
  */
 interface FieldAlias {
   key: string;
@@ -129,16 +154,18 @@ const FIELD_ALIASES: FieldAlias[] = [
   { key: "title", field: "title", priority: 9 },
   { key: "position", field: "title", priority: 7 },
   { key: "role", field: "title", priority: 6 },
-  { key: "seniority", field: "title", priority: 5 },
-  { key: "department", field: "title", priority: 4 },
+
+  // Seniority / department (kept separate from the title)
+  { key: "seniority", field: "seniority", priority: 10 },
+  { key: "department", field: "department", priority: 10 },
 
   // Company / organization
   { key: "companyname", field: "company", priority: 10 },
+  { key: "companynameforemails", field: "companyNameForEmails", priority: 9 },
   { key: "company", field: "company", priority: 9 },
   { key: "organization", field: "company", priority: 8 },
   { key: "org", field: "company", priority: 6 },
   { key: "businessname", field: "company", priority: 7 },
-  { key: "companynameforemails", field: "company", priority: 9 },
 
   // Website
   { key: "website", field: "website", priority: 10 },
@@ -153,33 +180,49 @@ const FIELD_ALIASES: FieldAlias[] = [
   { key: "companyindustry", field: "industry", priority: 10 },
   { key: "sector", field: "industry", priority: 7 },
 
-  // Country
-  { key: "country", field: "country", priority: 10 },
-  { key: "personcountry", field: "country", priority: 9 },
-  { key: "companycountry", field: "country", priority: 8 },
-  { key: "countrycode", field: "country", priority: 6 },
+  // Company detail fields
+  { key: "companyindustrytags", field: "industryTags", priority: 10 },
+  { key: "industrytags", field: "industryTags", priority: 9 },
+  { key: "companyproductandservices", field: "productsServices", priority: 10 },
+  { key: "companyproductsandservices", field: "productsServices", priority: 10 },
+  { key: "productandservices", field: "productsServices", priority: 9 },
+  { key: "productsandservices", field: "productsServices", priority: 9 },
+  { key: "productsservices", field: "productsServices", priority: 8 },
+  { key: "companydescription", field: "companyDescription", priority: 10 },
+  { key: "companyseodescription", field: "companySeoDescription", priority: 10 },
+  { key: "companyannualrevenue", field: "annualRevenue", priority: 10 },
+  { key: "annualrevenue", field: "annualRevenue", priority: 8 },
+  { key: "companytotalfunding", field: "totalFunding", priority: 10 },
+  { key: "totalfunding", field: "totalFunding", priority: 8 },
+  { key: "companylastfundingtype", field: "lastFundingType", priority: 10 },
+  { key: "lastfundingtype", field: "lastFundingType", priority: 8 },
 
-  // State
-  { key: "state", field: "state", priority: 10 },
-  { key: "personstate", field: "state", priority: 9 },
-  { key: "companystate", field: "state", priority: 8 },
-  { key: "region", field: "state", priority: 6 },
+  // Person location
+  { key: "country", field: "personCountry", priority: 10 },
+  { key: "personcountry", field: "personCountry", priority: 10 },
+  { key: "countrycode", field: "personCountry", priority: 6 },
+  { key: "state", field: "personState", priority: 10 },
+  { key: "personstate", field: "personState", priority: 10 },
+  { key: "region", field: "personState", priority: 6 },
+  { key: "city", field: "personCity", priority: 10 },
+  { key: "personcity", field: "personCity", priority: 10 },
 
-  // City
-  { key: "city", field: "city", priority: 10 },
-  { key: "personcity", field: "city", priority: 9 },
-  { key: "companycity", field: "city", priority: 8 },
+  // Company location
+  { key: "companycountry", field: "companyCountry", priority: 10 },
+  { key: "companystate", field: "companyState", priority: 10 },
+  { key: "companycity", field: "companyCity", priority: 10 },
 
-  // Generic location
+  // Generic location (not used for qualification)
   { key: "location", field: "location", priority: 8 },
 
-  // Employee count
-  { key: "employeecount", field: "employeeCount", priority: 10 },
-  { key: "companysize", field: "employeeCount", priority: 10 },
-  { key: "companyemployeecount", field: "employeeCount", priority: 10 },
-  { key: "employees", field: "employeeCount", priority: 8 },
-  { key: "headcount", field: "employeeCount", priority: 8 },
-  { key: "companyheadcount", field: "employeeCount", priority: 8 },
+  // Employee count: the sample's "Company Size" is the exact number and
+  // "Company Employee Count" is the range. Keep them separate.
+  { key: "companysize", field: "employeeCountExact", priority: 10 },
+  { key: "employees", field: "employeeCountExact", priority: 8 },
+  { key: "headcount", field: "employeeCountExact", priority: 8 },
+  { key: "companyemployeecount", field: "employeeCountRange", priority: 10 },
+  { key: "employeecount", field: "employeeCountGeneric", priority: 10 },
+  { key: "companyheadcount", field: "employeeCountGeneric", priority: 8 },
 
   // LinkedIn
   { key: "linkedin", field: "linkedinUrl", priority: 10 },
@@ -187,23 +230,19 @@ const FIELD_ALIASES: FieldAlias[] = [
   { key: "linkedinprofile", field: "linkedinUrl", priority: 9 },
   { key: "linkedinprofileurl", field: "linkedinUrl", priority: 9 },
 ];
-const ALIASES: FieldAlias[] = FIELD_ALIASES;
 
 /**
  * Map a trimmed header name to a canonical field, or null if unknown.
- *
- * Picks the highest-priority alias whose canonical key matches the header's
- * canonical key.
  */
-function mapHeader(header: string): string | null {
+function mapHeader(header: string): FieldAlias | null {
   const key = canonicalHeaderKey(header);
   let best: FieldAlias | null = null;
-  for (const alias of ALIASES) {
+  for (const alias of FIELD_ALIASES) {
     if (alias.key === key && (!best || alias.priority > best.priority)) {
       best = alias;
     }
   }
-  return best ? best.field : null;
+  return best;
 }
 
 /* ------------------------------------------------------------------ */
@@ -229,17 +268,20 @@ function normalizeEmail(value: string | null): {
   emailNormalized: string | null;
   emailValid: boolean;
 } {
-  const email = trim(value);
+  let email = trim(value);
   if (email === null) {
     return { email: null, emailNormalized: null, emailValid: false };
   }
+
+  // Remove surrounding angle brackets, e.g. "<jane@acme.com>".
+  email = email.replace(/^<+/, "").replace(/>+$/, "").trim();
+  if (!email) {
+    return { email: null, emailNormalized: null, emailValid: false };
+  }
+
   const emailNormalized = email.toLowerCase();
   const emailValid = EMAIL_REGEX.test(emailNormalized);
   return { email, emailNormalized, emailValid };
-}
-
-function normalizeCompany(value: string | null): string | null {
-  return collapseWhitespace(value);
 }
 
 function normalizeWebsite(value: string | null): string | null {
@@ -247,11 +289,8 @@ function normalizeWebsite(value: string | null): string | null {
   if (trimmed === null) return null;
 
   let url = trimmed;
-  // Strip scheme.
   url = url.replace(/^https?:\/\//i, "");
-  // Strip authentication (user:pass@).
   url = url.replace(/^[^@\s]+@/, "");
-  // Take the host portion (everything before the first /, ?, #).
   let hostEnd = url.length;
   const slash = url.indexOf("/");
   const query = url.indexOf("?");
@@ -262,14 +301,9 @@ function normalizeWebsite(value: string | null): string | null {
   const host = url.slice(0, hostEnd);
   if (!host) return null;
 
-  // Strip port.
   const hostname = host.split(":")[0];
-
-  // Strip leading www.
   const withoutWww = hostname.replace(/^www\./i, "");
   if (!withoutWww || withoutWww.includes(" ")) return null;
-
-  // Conservative hostname validation: must contain a dot and only valid chars.
   if (!withoutWww.includes(".")) return null;
   if (!/^[a-z0-9.-]+$/i.test(withoutWww)) return null;
   if (withoutWww.startsWith(".") || withoutWww.endsWith(".")) return null;
@@ -278,50 +312,36 @@ function normalizeWebsite(value: string | null): string | null {
   return withoutWww.toLowerCase();
 }
 
-function normalizeEmployeeCount(value: string | null): {
-  employeeCount: number | null;
-  employeeCountRange: string | null;
-} {
+function parseExactEmployeeCount(value: string | null): number | null {
   const trimmed = trim(value);
-  if (trimmed === null) {
-    return { employeeCount: null, employeeCountRange: null };
-  }
-
-  // Exact integer (positive whole number).
+  if (trimmed === null) return null;
   if (/^\d+$/.test(trimmed)) {
-    return { employeeCount: Number.parseInt(trimmed, 10), employeeCountRange: null };
+    const parsed = Number.parseInt(trimmed, 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
   }
+  return null;
+}
 
-  // Range like "50-100" or "50 - 100".
+function parseEmployeeCountRange(value: string | null): string | null {
+  const trimmed = trim(value);
+  if (trimmed === null) return null;
+
   const rangeMatch = trimmed.match(/^(\d+)\s*[-–—]\s*(\d+)$/);
-  if (rangeMatch) {
-    return {
-      employeeCount: null,
-      employeeCountRange: `${rangeMatch[1]}-${rangeMatch[2]}`,
-    };
-  }
+  if (rangeMatch) return `${rangeMatch[1]}-${rangeMatch[2]}`;
 
-  // Open-ended like "50+" or "50 plus".
-  const plusMatch = trimmed.match(/^(\d+)\s*\+?\s*(plus)?$/i);
-  if (plusMatch) {
-    return {
-      employeeCount: null,
-      employeeCountRange: `${plusMatch[1]}+`,
-    };
-  }
+  const plusMatch = trimmed.match(/^(\d+)\s*\+$/);
+  if (plusMatch) return `${plusMatch[1]}+`;
 
-  return { employeeCount: null, employeeCountRange: null };
+  const plusWordMatch = trimmed.match(/^(\d+)\s+plus$/i);
+  if (plusWordMatch) return `${plusWordMatch[1]}+`;
+
+  return null;
 }
 
 /* ------------------------------------------------------------------ */
 /* Name splitting                                                     */
 /* ------------------------------------------------------------------ */
 
-/**
- * Split a full name into first/last when first and last are absent.
- * First token -> first name; remaining tokens -> last name; single token
- * -> first name only.
- */
 function splitFullName(fullName: string | null): {
   firstName: string | null;
   lastName: string | null;
@@ -339,17 +359,26 @@ function splitFullName(fullName: string | null): {
   };
 }
 
+/**
+ * Canonical title key used to deduplicate identical titles for AI scoring.
+ * Lowercases, collapses whitespace, and removes punctuation that does not
+ * change the meaning of a job title.
+ */
+export function normalizeTitleKey(title: string | null): string | null {
+  if (!title) return null;
+  const normalized = title
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}+#&/.\s-]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return normalized || null;
+}
+
 /* ------------------------------------------------------------------ */
 /* Main normalization                                                 */
 /* ------------------------------------------------------------------ */
 
-/**
- * Normalize parsed CSV rows into leads.
- *
- * `rowNumbers` maps each row index to its 1-based spreadsheet row number
- * (header = 1, first data row = 2). `headers` are the original trimmed
- * header names, used to build `rawData`.
- */
 export function normalizeLeads(
   rows: CsvRow[],
   headers: string[],
@@ -357,29 +386,71 @@ export function normalizeLeads(
 ): NormalizeResult {
   const leads: NormalizedLead[] = [];
 
-  // First pass: normalize each row and collect valid emails in order.
   const normalized: NormalizedRow[] = rows.map((row, index) => {
     const rowNumber = rowNumbers[index] ?? index + 2;
     const fields = mapRowToFields(row, headers);
     const { email, emailNormalized, emailValid } = normalizeEmail(fields.email);
 
+    // Employee count: exact and range are independent columns in the sample.
+    const exactFromExact = parseExactEmployeeCount(fields.employeeCountExact);
+    const rangeFromRange = parseEmployeeCountRange(fields.employeeCountRange);
+    const exactFromGeneric = parseExactEmployeeCount(fields.employeeCountGeneric);
+    const rangeFromGeneric = parseEmployeeCountRange(fields.employeeCountGeneric);
+
+    const employeeCount = exactFromExact ?? exactFromGeneric;
+    const employeeCountRange = rangeFromRange ?? rangeFromGeneric;
+
+    const personCountry = collapseWhitespace(fields.personCountry);
+    const personState = collapseWhitespace(fields.personState);
+    const personCity = collapseWhitespace(fields.personCity);
+    const companyCountry =
+      collapseWhitespace(fields.companyCountry) ?? personCountry;
+    const companyState =
+      collapseWhitespace(fields.companyState) ?? personState;
+    const companyCity = collapseWhitespace(fields.companyCity) ?? personCity;
+
+    const company =
+      collapseWhitespace(fields.company) ??
+      collapseWhitespace(fields.companyNameForEmails);
+
     const lead: NormalizedLead = {
+      rowNumber,
       email,
       emailNormalized,
       emailValid,
       firstName: fields.firstName,
       lastName: fields.lastName,
       fullName: fields.fullName,
+      cleanedFirstName: null,
+      cleanedLastName: null,
+      cleanedFullName: null,
       title: fields.title,
-      company: fields.company ? normalizeCompany(fields.company) : null,
+      seniority: collapseWhitespace(fields.seniority),
+      department: collapseWhitespace(fields.department),
+      company,
+      companyNameForEmails: collapseWhitespace(fields.companyNameForEmails),
+      cleanedCompanyName: null,
       website: fields.website,
       companyDomain: fields.website ? normalizeWebsite(fields.website) : null,
-      industry: fields.industry,
-      country: fields.country,
-      state: fields.state,
-      city: fields.city,
-      employeeCount: fields.employeeCount,
-      employeeCountRange: fields.employeeCountRange,
+      industry: collapseWhitespace(fields.industry),
+      industryTags: collapseWhitespace(fields.industryTags),
+      productsServices: collapseWhitespace(fields.productsServices),
+      companyDescription: collapseWhitespace(fields.companyDescription),
+      companySeoDescription: collapseWhitespace(fields.companySeoDescription),
+      personCountry,
+      personState,
+      personCity,
+      companyCountry,
+      companyState,
+      companyCity,
+      country: personCountry ?? companyCountry,
+      state: personState ?? companyState,
+      city: personCity ?? companyCity,
+      employeeCount,
+      employeeCountRange,
+      annualRevenue: collapseWhitespace(fields.annualRevenue),
+      totalFunding: collapseWhitespace(fields.totalFunding),
+      lastFundingType: collapseWhitespace(fields.lastFundingType),
       linkedinUrl: fields.linkedinUrl,
       rawData: { ...row },
       issues: [],
@@ -392,11 +463,23 @@ export function normalizeLeads(
       if (lead.lastName === null) lead.lastName = split.lastName;
     }
 
+    const cleanedPerson = cleanPersonName({
+      fullName: lead.fullName,
+      firstName: lead.firstName,
+      lastName: lead.lastName,
+    });
+    if (cleanedPerson) {
+      lead.cleanedFullName = cleanedPerson.fullName;
+      lead.cleanedFirstName = cleanedPerson.firstName;
+      lead.cleanedLastName = cleanedPerson.lastName;
+    }
+
+    lead.cleanedCompanyName = cleanCompanyName(lead.company);
+
     return { lead, rowNumber, email, emailNormalized, emailValid };
   });
 
-  // Determine duplicate emails among valid (non-blank, valid-format) emails.
-  const firstOccurrence = new Map<string, number>(); // normalized email -> lead index
+  const firstOccurrence = new Map<string, number>();
   normalized.forEach(({ emailNormalized, emailValid }, index) => {
     if (emailValid && emailNormalized !== null) {
       if (!firstOccurrence.has(emailNormalized)) {
@@ -405,14 +488,12 @@ export function normalizeLeads(
     }
   });
 
-  // Second pass: assign issues and count.
   let accepted = 0;
   let blankEmails = 0;
   let malformedEmails = 0;
   let duplicateEmails = 0;
 
   normalized.forEach(({ lead, rowNumber, email, emailNormalized, emailValid }, index) => {
-    // Blank email.
     if (email === null) {
       lead.issues.push({
         rowNumber,
@@ -425,7 +506,6 @@ export function normalizeLeads(
       return;
     }
 
-    // Malformed email.
     if (!emailValid) {
       lead.issues.push({
         rowNumber,
@@ -438,7 +518,6 @@ export function normalizeLeads(
       return;
     }
 
-    // Duplicate email (among valid emails).
     if (firstOccurrence.get(emailNormalized!) !== index) {
       lead.issues.push({
         rowNumber,
@@ -480,30 +559,51 @@ function mapRowToFields(
   lastName: string | null;
   fullName: string | null;
   title: string | null;
+  seniority: string | null;
+  department: string | null;
   company: string | null;
+  companyNameForEmails: string | null;
   website: string | null;
   industry: string | null;
-  country: string | null;
-  state: string | null;
-  city: string | null;
-  employeeCount: number | null;
+  industryTags: string | null;
+  productsServices: string | null;
+  companyDescription: string | null;
+  companySeoDescription: string | null;
+  personCountry: string | null;
+  personState: string | null;
+  personCity: string | null;
+  companyCountry: string | null;
+  companyState: string | null;
+  companyCity: string | null;
+  location: string | null;
+  employeeCountExact: string | null;
   employeeCountRange: string | null;
+  employeeCountGeneric: string | null;
+  annualRevenue: string | null;
+  totalFunding: string | null;
+  lastFundingType: string | null;
   linkedinUrl: string | null;
 } {
   const values: Record<string, string | null> = {};
+  const priorities: Record<string, number> = {};
 
   for (let i = 0; i < headers.length; i += 1) {
     const header = headers[i];
-    const field = mapHeader(header);
-    if (!field) continue;
-    // First match wins for a given field (headers are unique).
-    if (values[field] !== undefined) continue;
-    values[field] = row[header] ?? null;
+    const alias = mapHeader(header);
+    if (!alias) continue;
+
+    // Prefer the highest-priority alias, not the first column in the file.
+    // This keeps "Company Name" ahead of "Organization" regardless of order.
+    const existingPriority = priorities[alias.field];
+    if (existingPriority !== undefined && existingPriority >= alias.priority) {
+      continue;
+    }
+
+    values[alias.field] = row[header] ?? null;
+    priorities[alias.field] = alias.priority;
   }
 
   const get = (field: string): string | null => values[field] ?? null;
-
-  const employee = normalizeEmployeeCount(get("employeeCount"));
 
   return {
     email: get("email"),
@@ -511,14 +611,29 @@ function mapRowToFields(
     lastName: get("lastName"),
     fullName: get("fullName"),
     title: get("title"),
+    seniority: get("seniority"),
+    department: get("department"),
     company: get("company"),
+    companyNameForEmails: get("companyNameForEmails"),
     website: get("website"),
     industry: get("industry"),
-    country: get("country"),
-    state: get("state"),
-    city: get("city"),
-    employeeCount: employee.employeeCount,
-    employeeCountRange: employee.employeeCountRange,
+    industryTags: get("industryTags"),
+    productsServices: get("productsServices"),
+    companyDescription: get("companyDescription"),
+    companySeoDescription: get("companySeoDescription"),
+    personCountry: get("personCountry"),
+    personState: get("personState"),
+    personCity: get("personCity"),
+    companyCountry: get("companyCountry"),
+    companyState: get("companyState"),
+    companyCity: get("companyCity"),
+    location: get("location"),
+    employeeCountExact: get("employeeCountExact"),
+    employeeCountRange: get("employeeCountRange"),
+    employeeCountGeneric: get("employeeCountGeneric"),
+    annualRevenue: get("annualRevenue"),
+    totalFunding: get("totalFunding"),
+    lastFundingType: get("lastFundingType"),
     linkedinUrl: get("linkedinUrl"),
   };
 }

@@ -1,7 +1,7 @@
 import "server-only";
 
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, open, rm, stat } from "node:fs/promises";
+import { mkdir, open, readFile, rm, stat } from "node:fs/promises";
 import { dirname, resolve, sep } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -103,6 +103,12 @@ export async function readLocalPrefix(
 export async function deleteLocalFile(pathname: string): Promise<void> {
   const full = resolveLocalPath(pathname);
   await rm(full, { force: true });
+}
+
+/** Reads the full bytes of a local file. Development only. */
+export async function readLocalBytes(pathname: string): Promise<Uint8Array> {
+  const full = resolveLocalPath(pathname);
+  return new Uint8Array(await readFile(full));
 }
 
 /**

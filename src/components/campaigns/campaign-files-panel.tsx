@@ -10,12 +10,16 @@ export function CampaignFilesPanel({
   storageMode,
   limits,
   initialError,
+  icpWarnings,
+  icpExtracted,
 }: {
   campaignId: string;
   files: SerializedCampaignFile[];
   storageMode: UploadStorageMode;
   limits: Record<CampaignFileKind, number>;
   initialError?: string | null;
+  icpWarnings: string[];
+  icpExtracted: boolean;
 }) {
   const csv = files.find((file) => file.kind === "csv") ?? null;
   const icp = files.find((file) => file.kind === "icp") ?? null;
@@ -53,6 +57,30 @@ export function CampaignFilesPanel({
         in Vercel Blob with public URLs, and anyone who knows a campaign ID can
         view, replace, or delete its files. Do not upload sensitive data.
       </Alert>
+
+      {icp && icpWarnings.length > 0 ? (
+        <Alert tone="warning" title="ICP extraction warnings">
+          <p>
+            Some fields were missing or ambiguous. The generated prompts are
+            still editable, but review these before qualifying:
+          </p>
+          <ul className="mt-2 list-disc space-y-1 pl-4">
+            {icpWarnings.map((warning) => (
+              <li key={warning}>{warning}</li>
+            ))}
+          </ul>
+        </Alert>
+      ) : icp && icpExtracted ? (
+        <Alert tone="success" title="ICP extracted">
+          The ICP PDF was parsed and the structured fields are stored. Review or
+          edit the generated prompts on the Prompts tab.
+        </Alert>
+      ) : icp ? (
+        <Alert tone="info" title="ICP PDF uploaded">
+          Extract the ICP on the Prompts tab to generate the company-fit and
+          title-fit prompts.
+        </Alert>
+      ) : null}
 
       <FileSlot
         campaignId={campaignId}

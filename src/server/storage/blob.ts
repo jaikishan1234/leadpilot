@@ -211,6 +211,21 @@ export async function readBlobContent(pathname: string): Promise<string> {
   return response.text();
 }
 
+/** Reads the full bytes of a blob. Used for PDF text extraction. */
+export async function readBlobBytes(pathname: string): Promise<Uint8Array> {
+  const blob = await head(pathname);
+  const response = await fetch(blob.downloadUrl || blob.url, {
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    throw new AppError(
+      "UPLOAD_VERIFICATION_FAILED",
+      "The uploaded file could not be read.",
+    );
+  }
+  return new Uint8Array(await response.arrayBuffer());
+}
+
 /** Returns the Blob URL that forces a download rather than inline display. */
 export async function getBlobDownloadUrl(pathname: string): Promise<string> {
   const blob = await head(pathname);

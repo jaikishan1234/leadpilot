@@ -238,6 +238,70 @@ export async function completeJob(input: CompleteJobInput): Promise<void> {
 }
 
 /**
+ * Claims a job for a qualification tick. Unlike `claimJob`, this does not
+ * increment `attempts`: a tick is a continuation of one logical run, not a new
+ * retry. A fresh lease owned by another tick is left alone.
+ */
+export async function claimJobForTick(
+  campaignId: string,
+  lockedBy: string,
+): Promise<Job | null> {
+  const db = getDb();
+
+  const [job] = await db
+    .update(jobs)
+    .set({
+      status: "running",
+      lockedAt: new Date(),
+      lockedBy,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(jobs.campaignId, campaignId),
+        sql`run_after <= NOW()`,
+        sql`(
+          status = 'queued'
+          OR (
+            status = 'running'
+            AND (locked_at IS NULL OR locked_at < NOW() - INTERVAL '10 minutes')
+          )
+        )`,
+      ),
+    )
+    .returning();
+
+  return job ?? null;
+}
+
+/**
+ * Releases a tick lease so the next client tick can claim it. Only the worker
+ * that owns the lease may release it.
+ */
+export async function releaseJobForTick(
+  jobId: string,
+  workerId: string,
+): Promise<void> {
+  const db = getDb();
+
+  await db
+    .update(jobs)
+    .set({
+      status: "queued",
+      lockedAt: null,
+      lockedBy: null,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(jobs.id, jobId),
+        eq(jobs.lockedBy, workerId),
+        eq(jobs.status, "running"),
+      ),
+    );
+}
+
+/**
  * Gets the active job for a campaign, if any.
  */
 export async function getActiveJob(campaignId: string): Promise<Job | null> {

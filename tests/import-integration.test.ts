@@ -58,7 +58,8 @@ describe("Import mapping functions (pure, no DB)", () => {
     );
 
     const insert = mapLeadToInsert("campaign-123", normalized.leads[0], 2);
-    assert.equal(insert.companyKey, "acmeinc");
+    // Keys use the cleaned company name, so the "Inc" legal suffix is gone.
+    assert.equal(insert.companyKey, "acme");
   });
 
   it("mapLeadToInsert computes title key from title", () => {

@@ -204,7 +204,7 @@ flowchart LR
 | ORM | **Drizzle ORM** | Recommended. SQL-first, lightweight, no Rust engine, fast serverless cold starts, good bulk insert/upsert support, partial indexes, and first-class Neon support. |
 | DB driver | `@neondatabase/serverless` with the `neon-serverless` Pool | Supports transactions and `FOR UPDATE SKIP LOCKED`-style job claiming, which the worker needs. Use `DATABASE_URL_UNPOOLED` for migrations. |
 | File storage | Vercel Blob | Avoids Vercel's request body limit; CSV/PDF files stay out of PostgreSQL; server can stream CSV from a blob URL. |
-| LLM | **Google Gemini** behind a small provider interface | Gemini's OpenAI-compatible endpoint (`https://generativelanguage.googleapis.com/v1beta/openai/`) driven by the `openai` client. Model configurable with `LLM_MODEL` (default `gemini-2.5-flash`). Structured JSON output and Zod validation. |
+| LLM | **Google Gemini** behind a small provider interface | Gemini's OpenAI-compatible endpoint (`https://generativelanguage.googleapis.com/v1beta/openai/`) called with server-side `fetch`. Model configurable with `LLM_MODEL` (default `gemini-3.5-flash-lite`; `gemini-3.8-flash` is the benchmark alternative). Structured JSON output and Zod validation. |
 | Background processing | Database-backed job queue + QStash-triggered worker ticks | Durable delivery/retries from QStash, checkpoints in PostgreSQL, no long-running server. Client polling is a local-development fallback. |
 | UI styling | Tailwind CSS 4 (existing) | Matches the existing setup and the wireframe's simple, clean layout. |
 | Progress | Polling every 1.5-2 seconds | Simple, reliable, and sufficient for a 5-step pipeline. No WebSocket infrastructure. |
@@ -1135,7 +1135,7 @@ Run only for leads with `company_fit = fit` and `title_fit = fit`.
 ### 8.9 AI batching, caching, and validation
 
 - Use a provider interface with two methods: `classifyCompanies(batch)` and `classifyTitles(batch)`.
-- Default implementation: Gemini via its OpenAI-compatible chat completions endpoint, with `temperature: 0`, JSON schema/structured output, and a configurable model (`LLM_MODEL`, default `gemini-2.5-flash`).
+- Default implementation: Gemini via its OpenAI-compatible chat completions endpoint, with `temperature: 0`, JSON schema/structured output, and a configurable model (`LLM_MODEL`, default `gemini-3.5-flash-lite`; `gemini-3.8-flash` for benchmarking).
 - Batch sizes and concurrency are configurable:
   - `AI_COMPANY_BATCH_SIZE` (default 8)
   - `AI_TITLE_BATCH_SIZE` (default 25)
@@ -1363,7 +1363,7 @@ If time is tight, keep the worker DB-backed and use the client-triggered tick fa
 | `BLOB_READ_WRITE_TOKEN` | Yes (production) | Vercel Blob access. |
 | `GEMINI_API_KEY` | Yes | Google AI Studio / Gemini API key. |
 | `LLM_BASE_URL` | No | Defaults to `https://generativelanguage.googleapis.com/v1beta/openai/`. |
-| `LLM_MODEL` | Yes | Model identifier, default `gemini-2.5-flash`. |
+| `LLM_MODEL` | Yes | Model identifier, default `gemini-3.5-flash-lite` (`gemini-3.8-flash` for benchmarking). |
 | `QSTASH_TOKEN` | Yes (recommended) | Publish worker ticks. |
 | `QSTASH_CURRENT_SIGNING_KEY` | Yes (recommended) | Verify QStash requests. |
 | `QSTASH_NEXT_SIGNING_KEY` | Yes (recommended) | Key rotation support. |
@@ -1497,7 +1497,7 @@ Confirmed by the user on 2 December 2026:
 
 | # | Decision | Outcome |
 | --- | --- | --- |
-| 1 | LLM provider | **Google Gemini** via the OpenAI-compatible endpoint. Default model `gemini-2.5-flash`; overridable with `LLM_MODEL`. Key supplied via `.env.local`/Vercel env vars, never in chat or git. |
+| 1 | LLM provider | **Google Gemini** via the OpenAI-compatible endpoint. Default model `gemini-3.5-flash-lite` (`gemini-3.8-flash` as a benchmark alternative), overridable with `LLM_MODEL`. Key supplied via `.env.local`/Vercel env vars, never in chat or git. |
 | 2 | Domain matching | **Conservative variants** — exact, TLD-variant, subdomain, common prefix >= 5 chars, similarity >= 0.8, acronym, and company-name-token matches are kept; clear mismatches drop. |
 | 3 | Export columns | **All 49 original columns plus** cleaned names, `company_fit`, `title_fit`, confidences, and reasons. |
 | 4 | Processing start | **Two-phase** — auto-preprocess after upload, then review/edit prompts and click **Run qualification**. |

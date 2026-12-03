@@ -6,8 +6,12 @@
  * directly with the Node test runner.
  */
 
+import { registrableDomain } from "../../lib/domain.ts";
 import { parseCsv } from "../../lib/import/csv.ts";
-import { normalizeLeads } from "../../lib/import/normalize.ts";
+import {
+  normalizeLeads,
+  normalizeTitleKey,
+} from "../../lib/import/normalize.ts";
 
 /**
  * A normalized issue with an optional parse_error reason.
@@ -31,36 +35,49 @@ export function mapLeadToInsert(
   lead: ReturnType<typeof normalizeLeads>["leads"][number],
   rowNumber: number,
 ): Record<string, unknown> {
+  const companyNameForKey = lead.cleanedCompanyName ?? lead.company;
   const companyKey =
-    lead.companyDomain ??
-    (lead.company
-      ? lead.company.toLowerCase().replace(/[^a-z0-9]+/g, "")
+    registrableDomain(lead.companyDomain) ??
+    (companyNameForKey
+      ? companyNameForKey.toLowerCase().replace(/[^a-z0-9]+/g, "")
       : null);
-
-  const titleKey = lead.title
-    ? lead.title.toLowerCase().replace(/\s+/g, " ").trim()
-    : null;
 
   return {
     campaignId,
-    rowNumber,
+    rowNumber: lead.rowNumber ?? rowNumber,
     emailOriginal: lead.email ?? null,
     emailNormalized: lead.emailNormalized ?? "",
     firstName: lead.firstName ?? null,
     lastName: lead.lastName ?? null,
     fullName: lead.fullName ?? null,
+    cleanedFullName: lead.cleanedFullName ?? null,
+    cleanedFirstName: lead.cleanedFirstName ?? null,
+    cleanedLastName: lead.cleanedLastName ?? null,
     title: lead.title ?? null,
-    titleKey,
+    titleKey: normalizeTitleKey(lead.title),
+    seniority: lead.seniority ?? null,
+    department: lead.department ?? null,
     companyName: lead.company ?? null,
+    cleanedCompanyName: lead.cleanedCompanyName ?? null,
     companyKey: companyKey ?? null,
     companyWebsite: lead.website ?? null,
     companyDomain: lead.companyDomain ?? null,
     companyEmployeeCountRange: lead.employeeCountRange ?? null,
     companyEmployeeCount: lead.employeeCount ?? null,
     companyIndustry: lead.industry ?? null,
-    companyCountry: lead.country ?? null,
-    companyState: lead.state ?? null,
-    companyCity: lead.city ?? null,
+    companyIndustryTags: lead.industryTags ?? null,
+    companyProductsServices: lead.productsServices ?? null,
+    companyDescription: lead.companyDescription ?? null,
+    companySeoDescription: lead.companySeoDescription ?? null,
+    personCountry: lead.personCountry ?? null,
+    personState: lead.personState ?? null,
+    personCity: lead.personCity ?? null,
+    companyCountry: lead.companyCountry ?? null,
+    companyState: lead.companyState ?? null,
+    companyCity: lead.companyCity ?? null,
+    companyAnnualRevenue: lead.annualRevenue ?? null,
+    companyTotalFunding: lead.totalFunding ?? null,
+    companyLastFundingType: lead.lastFundingType ?? null,
     status: "imported",
     rawData: lead.rawData,
   };

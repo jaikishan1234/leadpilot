@@ -74,6 +74,8 @@ export default async function CampaignFilesPage({
           icp: getMaxFileBytes("icp"),
         }}
         initialError={uploadErrorMessage(uploadError)}
+        icpWarnings={campaign.icpWarnings}
+        icpExtracted={Boolean(campaign.icpData && campaign.icpText)}
       />
     </div>
   );

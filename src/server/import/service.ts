@@ -232,13 +232,22 @@ export async function importCsvForCampaign(
       //     stale data mixed with the new import.
       await tx.execute(sql`DELETE FROM leads WHERE campaign_id = ${campaignId}`);
       await tx.execute(sql`DELETE FROM lead_issues WHERE campaign_id = ${campaignId}`);
+      // A new CSV invalidates every derived AI entity and result for this
+      // campaign. The cross-campaign ai_cache is keyed by input hash, so it is
+      // safe to keep.
+      await tx.execute(
+        sql`DELETE FROM campaign_companies WHERE campaign_id = ${campaignId}`,
+      );
+      await tx.execute(
+        sql`DELETE FROM campaign_titles WHERE campaign_id = ${campaignId}`,
+      );
 
       // 6d. Insert accepted leads in batches.
-      const leadInserts = acceptedLeads.map((lead, index) =>
+      const leadInserts = acceptedLeads.map((lead) =>
         mapLeadToInsert(
           campaignId,
           lead,
-          parsed.rows[index]?.rowNumber ?? index + 2,
+          lead.rowNumber,
         ) as typeof leads.$inferInsert,
       );
 
@@ -299,6 +308,18 @@ export async function importCsvForCampaign(
           malformedEmails: issueCounts["malformed_email"] ?? 0,
           duplicateEmails: issueCounts["duplicate_email"] ?? 0,
           afterCleaning: actualLeadCount,
+          companiesScored: 0,
+          companyFit: 0,
+          companyNoFit: 0,
+          titlesScored: 0,
+          titleFit: 0,
+          titleNoFit: 0,
+          personalEmailDropped: 0,
+          domainMismatchDropped: 0,
+          aiErrors: 0,
+          finalQualified: 0,
+          lastError: null,
+          completedAt: null,
           status: "ready",
           stage: "clean",
           updatedAt: new Date(),

@@ -9,8 +9,11 @@ import { notFound } from "next/navigation";
 import { startImportFromForm } from "./import-action";
 
 import { StatCard } from "@/components/campaigns/stat-card";
+import { QualificationRunner } from "@/components/campaigns/qualification-runner";
 import { Alert } from "@/components/ui/alert";
 import { buttonClassName } from "@/components/ui/button";
+import { serializeCampaignProgress } from "@/lib/campaign-progress";
+import { isDatabaseConfigured, isLlmConfigured } from "@/lib/env";
 import { formatNumber } from "@/lib/format";
 import { getCampaignWithFiles } from "@/server/db/queries/files";
 
@@ -126,6 +129,19 @@ export default async function CampaignOverviewPage({
           </span>
         </p>
       </section>
+
+      <QualificationRunner
+        campaignId={campaign.id}
+        initial={serializeCampaignProgress(campaign)}
+        readiness={{
+          hasCsv: Boolean(csv),
+          hasIcp: Boolean(icp),
+          leadsImported: campaign.afterCleaning > 0,
+          hasPrompts: Boolean(campaign.companyPrompt && campaign.titlePrompt),
+          databaseConfigured: isDatabaseConfigured(),
+          llmConfigured: isLlmConfigured(),
+        }}
+      />
 
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="rounded-xl border border-border bg-surface p-5">

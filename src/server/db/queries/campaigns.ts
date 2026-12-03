@@ -54,6 +54,86 @@ export async function getCampaignById(id: string): Promise<Campaign | null> {
   return campaign ?? null;
 }
 
+export interface CampaignIcpUpdate {
+  icpText: string;
+  icpData: Record<string, unknown>;
+  targetSegment: string | null;
+  icpWarnings: string[];
+  companyPrompt?: string;
+  titlePrompt?: string;
+  promptHash?: string;
+  promptVersion?: number;
+  promptsDirty?: boolean;
+}
+
+/** Persist extracted ICP data and, optionally, freshly generated prompts. */
+export async function updateCampaignIcp(
+  campaignId: string,
+  input: CampaignIcpUpdate,
+): Promise<Campaign | null> {
+  const db = getDb();
+
+  const [campaign] = await db
+    .update(campaigns)
+    .set({
+      icpText: input.icpText,
+      icpData: input.icpData,
+      targetSegment: input.targetSegment,
+      icpWarnings: input.icpWarnings,
+      ...(input.companyPrompt !== undefined
+        ? { companyPrompt: input.companyPrompt }
+        : {}),
+      ...(input.titlePrompt !== undefined
+        ? { titlePrompt: input.titlePrompt }
+        : {}),
+      ...(input.promptHash !== undefined
+        ? { promptHash: input.promptHash }
+        : {}),
+      ...(input.promptVersion !== undefined
+        ? { promptVersion: input.promptVersion }
+        : {}),
+      ...(input.promptsDirty !== undefined
+        ? { promptsDirty: input.promptsDirty }
+        : {}),
+      updatedAt: new Date(),
+    })
+    .where(eq(campaigns.id, campaignId))
+    .returning();
+
+  return campaign ?? null;
+}
+
+export interface CampaignPromptUpdate {
+  companyPrompt: string;
+  titlePrompt: string;
+  promptHash: string;
+  promptVersion: number;
+  promptsDirty: boolean;
+}
+
+/** Persist edited prompt bodies and their new version/hash. */
+export async function updateCampaignPrompts(
+  campaignId: string,
+  input: CampaignPromptUpdate,
+): Promise<Campaign | null> {
+  const db = getDb();
+
+  const [campaign] = await db
+    .update(campaigns)
+    .set({
+      companyPrompt: input.companyPrompt,
+      titlePrompt: input.titlePrompt,
+      promptHash: input.promptHash,
+      promptVersion: input.promptVersion,
+      promptsDirty: input.promptsDirty,
+      updatedAt: new Date(),
+    })
+    .where(eq(campaigns.id, campaignId))
+    .returning();
+
+  return campaign ?? null;
+}
+
 export async function createCampaignRecord(name: string): Promise<Campaign> {
   const db = getDb();
 

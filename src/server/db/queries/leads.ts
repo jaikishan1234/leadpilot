@@ -86,8 +86,13 @@ export async function listLeads(options: ListLeadsOptions): Promise<ListLeadsRes
     conditions.push(eq(leads.status, options.status));
   }
   if (options.q) {
+    const term = `%${options.q}%`;
     conditions.push(
-      sql`${leads.emailOriginal} ILIKE ${`%${options.q}%`} OR ${leads.companyName} ILIKE ${`%${options.q}%`} OR ${leads.fullName} ILIKE ${`%${options.q}%`}`,
+      sql`(${leads.emailOriginal} ILIKE ${term}
+        OR ${leads.fullName} ILIKE ${term}
+        OR ${leads.cleanedFullName} ILIKE ${term}
+        OR ${leads.companyName} ILIKE ${term}
+        OR ${leads.cleanedCompanyName} ILIKE ${term})`,
     );
   }
 
