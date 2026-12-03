@@ -1,0 +1,33 @@
+name: LeadPilot Qualification Worker
+
+on:
+  schedule:
+    # Every 5 minutes. Adjust the interval if campaign volume changes.
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: qualification-worker
+  cancel-in-progress: false
+
+jobs:
+  run-worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Invoke qualification worker endpoint
+        run: |
+          response=$(curl -s -w "\n%{http_code}" \
+            -X POST "${LEADPILOT_WORKER_URL}" \
+            -H "Authorization: Bearer ${LEADPILOT_WORKER_SECRET}" \
+            -H "Content-Type: application/json")
+          http_code="${response##*$'\n'}"
+          body="${response%$'\n'*}"
+          echo "Response body: $body"
+          if [ "$http_code" != "200" ]; then
+            echo "Worker endpoint returned HTTP $http_code" >&2
+            exit 1
+          fi
+        env:
+          LEADPILOT_WORKER_URL: ${{ secrets.LEADPILOT_WORKER_URL }}
+          LEADPILOT_WORKER_SECRET: ${{ secrets.LEADPILOT_WORKER_SECRET }}

@@ -2,28 +2,28 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 
-import { matchEmailToCompany } from "@/lib/domain";
-import { getEnv } from "@/lib/env";
-import { hashObject } from "@/lib/hash";
+import { matchEmailToCompany } from "../../lib/domain.ts";
+import { getEnv } from "../../lib/env.ts";
+import { hashObject } from "../../lib/hash.ts";
 import {
   computeIcpHash,
   computePromptHash,
   effectiveCompanyPrompt,
   effectiveTitlePrompt,
   stagePromptHash,
-} from "@/lib/icp/prompts";
-import { findIcpUsabilityIssues, icpDataSchema, type IcpData } from "@/lib/icp/schema";
-import { classifyBatch, getLlmModel, LlmRequestError } from "@/server/ai/gemini";
+} from "../../lib/icp/prompts.ts";
+import { findIcpUsabilityIssues, icpDataSchema, type IcpData } from "../../lib/icp/schema.ts";
+import { classifyBatch, getLlmModel, LlmRequestError } from "../ai/gemini.ts";
 import {
   ClassificationValidationError,
   type Classification,
-} from "@/server/ai/schemas";
+} from "../ai/schemas.ts";
 import {
   getCachedClassifications,
   type CacheLookupItem,
   type CacheScope,
-} from "@/server/db/queries/ai-cache";
-import { getCampaignById } from "@/server/db/queries/campaigns";
+} from "../db/queries/ai-cache.ts";
+import { getCampaignById } from "../db/queries/campaigns.ts";
 import {
   claimJobForTick,
   completeJob,
@@ -31,7 +31,8 @@ import {
   failUnclaimedJob,
   getActiveJob,
   releaseJobForTick,
-} from "@/server/db/queries/jobs";
+  rescheduleJobForRetry,
+} from "../db/queries/jobs.ts";
 import {
   applyCompanyClassifications,
   applyPostFitUpdates,
@@ -57,9 +58,9 @@ import {
   type PostFitUpdate,
   type QualificationCounters,
   type TitleClassificationUpdate,
-} from "@/server/db/queries/qualification";
-import type { Campaign, CampaignCompany, NewAiCacheEntry } from "@/server/db/schema";
-import { AppError, isAppError } from "@/server/errors";
+} from "../db/queries/qualification.ts";
+import type { Campaign, CampaignCompany, NewAiCacheEntry } from "../db/schema.ts";
+import { AppError, isAppError } from "../errors.ts";
 
 /* -------------------------------------------------------------------------- */
 /* Shared types and helpers                                                    */
@@ -190,6 +191,23 @@ function errorMessage(error: unknown): string {
 
 function isFatalAiError(error: unknown): boolean {
   return error instanceof LlmRequestError && error.fatal;
+}
+
+/**
+ * Classifies an error as a known transient provider/network failure that is
+ * safe to retry. Conservative: only `LlmRequestError` with `fatal: false`
+ * (timeouts, HTTP 408/409/425/429/5xx, empty or non-JSON responses) counts.
+ * `AppError` codes (validation, not found, config, etc.) and all unknown
+ * errors are permanent and are not retried automatically.
+ */
+export function isTransientError(error: unknown): boolean {
+  if (error instanceof LlmRequestError && !error.fatal) {
+    return true;
+  }
+  if (error instanceof AppError) {
+    return false;
+  }
+  return false;
 }
 
 function chunk<T>(items: T[], size: number): T[][] {
@@ -721,9 +739,15 @@ async function runPostFitStage(
  * Run one time-budgeted qualification tick. The tick claims the campaign's job
  * lease, advances whatever stage is current, and releases the lease for the
  * next client tick when more work remains.
+ *
+ * `timeBudgetMs` overrides the default `WORKER_TIME_BUDGET_MS` for callers
+ * that must stay under stricter function execution limits (for example, a
+ * cron-driven worker on Vercel Hobby). Browser callers omit it and keep the
+ * default budget.
  */
 export async function runQualificationTick(
   campaignId: string,
+  timeBudgetMs?: number,
 ): Promise<QualificationTickResult> {
   const workerId = `qualification-${campaignId}-${randomUUID()}`;
   const job = await claimJobForTick(campaignId, workerId);
@@ -758,7 +782,7 @@ export async function runQualificationTick(
       throw new AppError("CAMPAIGN_NOT_FOUND", "Campaign not found.");
     }
 
-    const deadline = Date.now() + getEnv().WORKER_TIME_BUDGET_MS;
+    const deadline = Date.now() + (timeBudgetMs ?? getEnv().WORKER_TIME_BUDGET_MS);
     let done = false;
     let counters: QualificationCounters | undefined;
 
@@ -842,6 +866,39 @@ export async function runQualificationTick(
     };
   } catch (error) {
     const message = errorMessage(error);
+
+    // Known transient provider/network failures are retried with exponential
+    // backoff. Permanent errors and exhausted attempts mark the job failed.
+    if (isTransientError(error) && job.attempts < job.maxAttempts) {
+      const rescheduled = await rescheduleJobForRetry(
+        job.id,
+        job.campaignId,
+        workerId,
+        job.attempts,
+        job.maxAttempts,
+        message,
+      );
+      if (rescheduled) {
+        // The job is queued for retry with a future run_after. Return
+        // normally so the route records a tick that still has more work.
+        // Stage checkpoints and AI cache entries are untouched, so completed
+        // work is not repeated.
+        const refreshed = await getCampaignById(campaignId);
+        return {
+          claimed: true,
+          busy: false,
+          hasMore: true,
+          done: false,
+          campaign: refreshed,
+          processed,
+          counters: undefined,
+        };
+      }
+      // Reschedule failed (e.g., an ownership race). Fall through to mark
+      // the job failed so it does not block later runs.
+    }
+
+    // Permanent error or attempts exhausted: mark the job failed.
     await markCampaignFailed(campaignId, message);
     await completeJob({
       jobId: job.id,

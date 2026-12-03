@@ -2,8 +2,8 @@ import "server-only";
 
 import { sql } from "drizzle-orm";
 
-import { activeJobConflictMessage } from "@/lib/jobs/conflict";
-import { AppError } from "@/server/errors";
+import { activeJobConflictMessage } from "../../../lib/jobs/conflict.ts";
+import { AppError } from "../../../server/errors.ts";
 
 type TxLike = {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

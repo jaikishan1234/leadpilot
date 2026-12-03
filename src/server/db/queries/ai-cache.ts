@@ -2,8 +2,8 @@ import "server-only";
 
 import { and, eq, or } from "drizzle-orm";
 
-import { getDb } from "../client";
-import { aiCache, type AiCacheEntry, type NewAiCacheEntry } from "../schema";
+import { getDb } from "../client.ts";
+import { aiCache, type AiCacheEntry, type NewAiCacheEntry } from "../schema.ts";
 
 export interface CacheLookupItem {
   /** Stable entity key (company key or title key). */

@@ -2,16 +2,16 @@ import "server-only";
 
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 
-import { activeJobConflictMessage, isActiveJobConstraintError } from "@/lib/jobs/conflict";
-import { acquireCampaignLockAndAssertNoActiveJob } from "./advisory-lock";
-import { AppError } from "@/server/errors";
+import { activeJobConflictMessage, isActiveJobConstraintError } from "../../../lib/jobs/conflict.ts";
+import { acquireCampaignLockAndAssertNoActiveJob } from "./advisory-lock.ts";
+import { AppError } from "../../../server/errors.ts";
 
-import { getDb } from "../client";
+import { getDb } from "../client.ts";
 import {
   jobs,
   processingEvents,
   type Job,
-} from "../schema";
+} from "../schema.ts";
 
 type TxLike = {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -396,6 +396,118 @@ export async function getActiveJob(campaignId: string): Promise<Job | null> {
     .limit(1);
 
   return job ?? null;
+}
+
+/**
+ * Returns campaigns whose jobs are eligible for worker-driven processing.
+ *
+ * Eligible jobs are:
+ *   - `queued` jobs that have never been claimed, or
+ *   - `running` jobs whose lease has expired (>10 minutes).
+ *
+ * `paused` jobs are deliberately excluded: a pause is an explicit user action
+ * and must be resumed via `resumeJob()`, never automatically by the worker.
+ *
+ * Results are ordered by creation time and capped at `limit` so a single
+ * worker invocation processes a bounded number of campaigns, staying within
+ * serverless function execution limits.
+ */
+export interface EligibleCampaignJob {
+  campaignId: string;
+  jobId: string;
+  status: string;
+}
+
+export async function getEligibleCampaignJobs(
+  limit = 10,
+): Promise<EligibleCampaignJob[]> {
+  const db = getDb();
+
+  const rows = await db.execute(sql`
+    SELECT campaign_id AS "campaignId", id AS "jobId", status
+    FROM ${jobs}
+    WHERE status = 'queued'
+       OR (
+         status = 'running'
+         AND locked_at IS NOT NULL
+         AND locked_at < NOW() - INTERVAL '10 minutes'
+       )
+    ORDER BY created_at
+    LIMIT ${limit}
+  `);
+
+  return (rows.rows as unknown as EligibleCampaignJob[]) ?? [];
+}
+
+/**
+ * Reschedules a running job for retry after a transient failure.
+ *
+ * Returns the job to `queued`, clears the lease (ownership-guarded), sets
+ * `run_after` using exponential backoff, and increments `attempts`. Returns
+ * null when attempts are exhausted or the ownership guard fails, so the
+ * caller can mark the job failed instead.
+ *
+ * The backoff starts at 30 seconds and doubles with each attempt, capped at
+ * 10 minutes: 30s, 60s, 120s, 240s, 480s.
+ */
+export interface RescheduleJobResult {
+  jobId: string;
+  attempts: number;
+  runAfter: Date;
+  rescheduled: boolean;
+}
+
+export async function rescheduleJobForRetry(
+  jobId: string,
+  campaignId: string,
+  workerId: string,
+  attempts: number,
+  maxAttempts: number,
+  lastError: string,
+): Promise<RescheduleJobResult | null> {
+  const db = getDb();
+
+  // Do not retry when attempts are exhausted.
+  if (attempts >= maxAttempts) {
+    return null;
+  }
+
+  const nextAttempts = attempts + 1;
+  // Exponential backoff: 30s, 60s, 120s, 240s, 480s, capped at 10 minutes.
+  const backoffMs = Math.min(30_000 * 2 ** attempts, 600_000);
+  const runAfter = new Date(Date.now() + backoffMs);
+
+  const [job] = await db
+    .update(jobs)
+    .set({
+      status: "queued",
+      lockedAt: null,
+      lockedBy: null,
+      attempts: nextAttempts,
+      runAfter,
+      lastError,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(jobs.id, jobId),
+        eq(jobs.campaignId, campaignId),
+        eq(jobs.lockedBy, workerId),
+        eq(jobs.status, "running"),
+      ),
+    )
+    .returning();
+
+  if (!job) {
+    return null;
+  }
+
+  return {
+    jobId: job.id,
+    attempts: nextAttempts,
+    runAfter,
+    rescheduled: true,
+  };
 }
 
 /**

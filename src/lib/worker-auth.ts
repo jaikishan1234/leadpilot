@@ -1,0 +1,35 @@
+import { timingSafeEqual } from "node:crypto";
+
+import { getEnv } from "./env.ts";
+
+/**
+ * Assert that the request carries a valid worker bearer token.
+ *
+ * Throws a plain Error (not AppError) so this module can be imported without
+ * `server-only` and used from both route handlers and tests.
+ */
+export function assertWorkerAuthorized(
+  request: Request,
+  secret: string,
+): void {
+  const header = request.headers.get("authorization") ?? "";
+  const expected = `Bearer ${secret}`;
+
+  // Constant-time comparison to avoid leaking the secret through timing.
+  const providedBytes = Buffer.from(header, "utf8");
+  const expectedBytes = Buffer.from(expected, "utf8");
+  if (providedBytes.length !== expectedBytes.length) {
+    throw new Error("Invalid worker credentials.");
+  }
+  if (!timingSafeEqual(providedBytes, expectedBytes)) {
+    throw new Error("Invalid worker credentials.");
+  }
+}
+
+/**
+ * Resolve the worker secret from the environment. Returns undefined when not
+ * configured, allowing callers to distinguish "not configured" from "invalid".
+ */
+export function resolveWorkerSecret(): string | undefined {
+  return getEnv().WORKER_SECRET ?? undefined;
+}

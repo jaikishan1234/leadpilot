@@ -2,14 +2,14 @@ import "server-only";
 
 import { desc, eq } from "drizzle-orm";
 
-import { acquireCampaignLockAndAssertNoActiveJob } from "./advisory-lock";
-import { getDb } from "../client";
+import { acquireCampaignLockAndAssertNoActiveJob } from "./advisory-lock.ts";
+import { getDb } from "../client.ts";
 import {
   campaignFiles,
   campaigns,
   processingEvents,
   type Campaign,
-} from "../schema";
+} from "../schema.ts";
 
 export interface CampaignSummary {
   id: string;

@@ -1,14 +1,14 @@
 import "server-only";
 
-import { getEnv } from "@/lib/env";
-import { AppError } from "@/server/errors";
+import { getEnv } from "../../lib/env.ts";
+import { AppError } from "../errors.ts";
 
 import {
   BATCH_JSON_SCHEMA,
   ClassificationValidationError,
   validateBatchResponse,
   type Classification,
-} from "./schemas";
+} from "./schemas.ts";
 
 const REQUEST_TIMEOUT_MS = 90_000;
 const MAX_TRANSIENT_RETRIES = 3;

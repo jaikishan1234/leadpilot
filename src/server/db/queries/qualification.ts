@@ -2,7 +2,7 @@ import "server-only";
 
 import { and, asc, count, eq, sql } from "drizzle-orm";
 
-import { getDb } from "../client";
+import { getDb } from "../client.ts";
 import {
   aiCache,
   campaignCompanies,
@@ -12,7 +12,7 @@ import {
   processingEvents,
   type CampaignCompany,
   type NewAiCacheEntry,
-} from "../schema";
+} from "../schema.ts";
 
 /* -------------------------------------------------------------------------- */
 /* Types                                                                       */

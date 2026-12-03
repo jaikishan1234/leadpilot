@@ -2,8 +2,8 @@ import "server-only";
 
 import { drizzle } from "drizzle-orm/neon-serverless";
 
-import { requireDatabaseUrl } from "@/lib/env";
-import * as schema from "./schema";
+import { requireDatabaseUrl } from "../../lib/env.ts";
+import * as schema from "./schema.ts";
 
 function createDb() {
   return drizzle({

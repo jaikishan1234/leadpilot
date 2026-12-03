@@ -462,10 +462,11 @@ async function recordImportFailureSql(
 // ---------------------------------------------------------------------------
 
 describe("Import integration (real database, requires TEST_DATABASE_URL)", () => {
-  it("creates and claims a job for a campaign", async () => {
+  it("creates and claims a job for a campaign", async (t) => {
     const testDb = await connectToTestDb();
     if (!testDb) {
       // Skipped when no test database is configured.
+      t.skip();
       return;
     }
     try {
@@ -506,9 +507,10 @@ describe("Import integration (real database, requires TEST_DATABASE_URL)", () =>
     }
   });
 
-  it("rejects a second active job for the same campaign", async () => {
+  it("rejects a second active job for the same campaign", async (t) => {
     const testDb = await connectToTestDb();
     if (!testDb) {
+      t.skip();
       return;
     }
     try {
@@ -547,9 +549,10 @@ describe("Import integration (real database, requires TEST_DATABASE_URL)", () =>
     }
   });
 
-  it("prevents concurrent job claiming for the same campaign", async () => {
+  it("prevents concurrent job claiming for the same campaign", async (t) => {
     const testDb = await connectToTestDb();
     if (!testDb) {
+      t.skip();
       return;
     }
     try {
@@ -597,9 +600,10 @@ describe("Import integration (real database, requires TEST_DATABASE_URL)", () =>
     }
   });
 
-  it("protects against stale worker committing after lease expiry", async () => {
+  it("protects against stale worker committing after lease expiry", async (t) => {
     const testDb = await connectToTestDb();
     if (!testDb) {
+      t.skip();
       return;
     }
     try {
@@ -664,9 +668,10 @@ describe("Import integration (real database, requires TEST_DATABASE_URL)", () =>
     }
   });
 
-  it("detects CSV file replacement via FOR UPDATE lock", async () => {
+  it("detects CSV file replacement via FOR UPDATE lock", async (t) => {
     const testDb = await connectToTestDb();
     if (!testDb) {
+      t.skip();
       return;
     }
     try {
@@ -723,9 +728,10 @@ describe("Import integration (real database, requires TEST_DATABASE_URL)", () =>
     }
   });
 
-  it("rolls back transaction preserving previous leads", async () => {
+  it("rolls back transaction preserving previous leads", async (t) => {
     const testDb = await connectToTestDb();
     if (!testDb) {
+      t.skip();
       return;
     }
     try {
@@ -791,9 +797,10 @@ describe("Import integration (real database, requires TEST_DATABASE_URL)", () =>
     }
   });
 
-  it("handles duplicate emails with ON CONFLICT DO NOTHING", async () => {
+  it("handles duplicate emails with ON CONFLICT DO NOTHING", async (t) => {
     const testDb = await connectToTestDb();
     if (!testDb) {
+      t.skip();
       return;
     }
     try {
@@ -836,9 +843,10 @@ describe("Import integration (real database, requires TEST_DATABASE_URL)", () =>
     }
   });
 
-  it("prevents older worker from marking newer campaign as failed", async () => {
+  it("prevents older worker from marking newer campaign as failed", async (t) => {
     const testDb = await connectToTestDb();
     if (!testDb) {
+      t.skip();
       return;
     }
     try {
@@ -903,9 +911,10 @@ describe("Import integration (real database, requires TEST_DATABASE_URL)", () =>
     }
   });
 
-  it("recovers an expired running job and allows new job creation", async () => {
+  it("recovers an expired running job and allows new job creation", async (t) => {
     const testDb = await connectToTestDb();
     if (!testDb) {
+      t.skip();
       return;
     }
     try {
@@ -965,9 +974,10 @@ describe("Import integration (real database, requires TEST_DATABASE_URL)", () =>
     }
   });
 
-  it("does not recover a non-expired running job", async () => {
+  it("does not recover a non-expired running job", async (t) => {
     const testDb = await connectToTestDb();
     if (!testDb) {
+      t.skip();
       return;
     }
     try {
@@ -1010,9 +1020,10 @@ describe("Import integration (real database, requires TEST_DATABASE_URL)", () =>
     }
   });
 
-  it("recovers an abandoned queued job never claimed by a worker", async () => {
+  it("recovers an abandoned queued job never claimed by a worker", async (t) => {
     const testDb = await connectToTestDb();
     if (!testDb) {
+      t.skip();
       return;
     }
     try {
@@ -1054,9 +1065,10 @@ describe("Import integration (real database, requires TEST_DATABASE_URL)", () =>
     }
   });
 
-  it("does not recover a deliberately paused job", async () => {
+  it("does not recover a deliberately paused job", async (t) => {
     const testDb = await connectToTestDb();
     if (!testDb) {
+      t.skip();
       return;
     }
     try {
@@ -1108,9 +1120,10 @@ describe("Import integration (real database, requires TEST_DATABASE_URL)", () =>
     }
   });
 
-  it("completion with wrong worker ID changes nothing", async () => {
+  it("completion with wrong worker ID changes nothing", async (t) => {
     const testDb = await connectToTestDb();
     if (!testDb) {
+      t.skip();
       return;
     }
     try {
@@ -1152,9 +1165,10 @@ describe("Import integration (real database, requires TEST_DATABASE_URL)", () =>
     }
   });
 
-  it("records an import failure with campaign status, lastError, and an error event", async () => {
+  it("records an import failure with campaign status, lastError, and an error event", async (t) => {
     const testDb = await connectToTestDb();
     if (!testDb) {
+      t.skip();
       return;
     }
     try {
@@ -1214,9 +1228,10 @@ describe("Import integration (real database, requires TEST_DATABASE_URL)", () =>
     }
   });
 
-  it("does not overwrite a newer import when a stale worker records failure", async () => {
+  it("does not overwrite a newer import when a stale worker records failure", async (t) => {
     const testDb = await connectToTestDb();
     if (!testDb) {
+      t.skip();
       return;
     }
     try {
@@ -1273,9 +1288,10 @@ describe("Import integration (real database, requires TEST_DATABASE_URL)", () =>
     }
   });
 
-  it("records failure after a rolled-back transaction without losing previous leads", async () => {
+  it("records failure after a rolled-back transaction without losing previous leads", async (t) => {
     const testDb = await connectToTestDb();
     if (!testDb) {
+      t.skip();
       return;
     }
     try {
@@ -1352,9 +1368,10 @@ describe("Import integration (real database, requires TEST_DATABASE_URL)", () =>
     }
   });
 
-  it("a double import submission creates only one active job", async () => {
+  it("a double import submission creates only one active job", async (t) => {
     const testDb = await connectToTestDb();
     if (!testDb) {
+      t.skip();
       return;
     }
     try {
@@ -1400,9 +1417,10 @@ describe("Import integration (real database, requires TEST_DATABASE_URL)", () =>
     }
   });
 
-  it("concurrent qualification requests create only one active job", async () => {
+  it("concurrent qualification requests create only one active job", async (t) => {
     const testDb = await connectToTestDb();
     if (!testDb) {
+      t.skip();
       return;
     }
     try {
@@ -1446,9 +1464,10 @@ describe("Import integration (real database, requires TEST_DATABASE_URL)", () =>
     }
   });
 
-  it("failed job creation preserves previous qualification results", async () => {
+  it("failed job creation preserves previous qualification results", async (t) => {
     const testDb = await connectToTestDb();
     if (!testDb) {
+      t.skip();
       return;
     }
     try {

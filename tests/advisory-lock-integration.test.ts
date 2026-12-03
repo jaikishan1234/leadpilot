@@ -219,9 +219,10 @@ async function insertIcpFile(
 }
 
 describe("Campaign advisory-lock protections (real database, requires TEST_DATABASE_URL)", () => {
-  it("upsertCampaignFile rejects file replacement while a job is active", async () => {
+  it("upsertCampaignFile rejects file replacement while a job is active", async (t) => {
     const testDb = await connectToTestDb();
     if (!testDb) {
+      t.skip();
       return;
     }
     try {
@@ -263,9 +264,10 @@ describe("Campaign advisory-lock protections (real database, requires TEST_DATAB
     }
   });
 
-  it("upsertCampaignFile succeeds when no job is active", async () => {
+  it("upsertCampaignFile succeeds when no job is active", async (t) => {
     const testDb = await connectToTestDb();
     if (!testDb) {
+      t.skip();
       return;
     }
     try {
@@ -300,9 +302,10 @@ describe("Campaign advisory-lock protections (real database, requires TEST_DATAB
     }
   });
 
-  it("deleteCampaignFile rejects file deletion while a job is active", async () => {
+  it("deleteCampaignFile rejects file deletion while a job is active", async (t) => {
     const testDb = await connectToTestDb();
     if (!testDb) {
+      t.skip();
       return;
     }
     try {
@@ -346,9 +349,10 @@ describe("Campaign advisory-lock protections (real database, requires TEST_DATAB
     }
   });
 
-  it("deleteCampaignFile succeeds when no job is active", async () => {
+  it("deleteCampaignFile succeeds when no job is active", async (t) => {
     const testDb = await connectToTestDb();
     if (!testDb) {
+      t.skip();
       return;
     }
     try {
@@ -384,9 +388,10 @@ describe("Campaign advisory-lock protections (real database, requires TEST_DATAB
     }
   });
 
-  it("updateCampaignIcp rejects ICP persistence while a job is active", async () => {
+  it("updateCampaignIcp rejects ICP persistence while a job is active", async (t) => {
     const testDb = await connectToTestDb();
     if (!testDb) {
+      t.skip();
       return;
     }
     try {
@@ -437,9 +442,10 @@ describe("Campaign advisory-lock protections (real database, requires TEST_DATAB
     }
   });
 
-  it("updateCampaignIcp succeeds when no job is active", async () => {
+  it("updateCampaignIcp succeeds when no job is active", async (t) => {
     const testDb = await connectToTestDb();
     if (!testDb) {
+      t.skip();
       return;
     }
     try {
