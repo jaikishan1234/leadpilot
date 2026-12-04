@@ -12,6 +12,7 @@ import {
   getCampaignFile,
   upsertCampaignFile,
 } from "@/server/db/queries/files";
+import { requireSession } from "@/server/auth/session";
 import { AppError, jsonError } from "@/server/errors";
 import { assertTrustedOrigin } from "@/server/security/origin";
 import { rateLimitRequest } from "@/server/security/rate-limit";
@@ -53,6 +54,8 @@ export async function POST(
   let committed = false;
 
   try {
+    await requireSession();
+
     const { id } = await params;
     campaignId = parseCampaignId(id);
 

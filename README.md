@@ -47,6 +47,9 @@ credentials.
 | `DATABASE_URL` | Yes | Pooled Neon connection string used at runtime. |
 | `DATABASE_URL_UNPOOLED` | For migrations | Direct Neon connection used by `drizzle-kit`. |
 | `BLOB_READ_WRITE_TOKEN` | Production | Vercel Blob read/write token. Without it, development falls back to local disk. |
+| `ADMIN_PASSWORD` | Yes | Single-owner administrator password (at least 12 characters). |
+| `SESSION_SECRET` | Yes | HMAC key for signed session cookies (at least 32 characters). |
+| `SESSION_TTL_HOURS` | No | Session lifetime in hours (default `12`). |
 | `MAX_CSV_MB` | No | CSV size cap in MB (default `100`). |
 | `MAX_PDF_MB` | No | ICP PDF size cap in MB (default `10`). |
 | `GEMINI_API_KEY` | Later | Gemini key for qualification (Phase 4+). |
@@ -147,15 +150,55 @@ missing and lets you retry.
 
 ---
 
+## Authentication (single owner)
+
+LeadPilot uses one administrator password, not user accounts.
+
+1. Set `ADMIN_PASSWORD` to a strong password (at least 12 characters).
+2. Set `SESSION_SECRET` to a random value (at least 32 characters).
+3. Restart the app.
+
+Generate values with:
+
+```bash
+openssl rand -base64 24   # ADMIN_PASSWORD
+openssl rand -hex 32      # SESSION_SECRET
+```
+
+How it works:
+
+- The login server action verifies the password with a constant-time
+  comparison and returns a generic failure message.
+- On success, the server sets `leadpilot_session`: an HMAC-SHA256-signed,
+  HttpOnly cookie with `SameSite=Lax`, `Path=/`, and `Secure` in production.
+  The expiry is controlled by `SESSION_TTL_HOURS` (default 12 hours).
+- `src/proxy.ts` (Next.js 16's renamed Middleware) redirects unauthenticated
+  page requests to `/login` and returns `401` JSON for `/api/*` requests.
+- Every dashboard page, server action, and campaign API route also calls
+  `requirePageSession()` / `requireSession()` close to the data. The proxy is an
+  optimistic gate, not the only control.
+- `/api/cron/qualification` is excluded from the browser-session gate and keeps
+  authenticating independently with `WORKER_SECRET`.
+- Missing or weak auth configuration fails closed: protected routes are denied
+  and the login page shows a configuration notice. Authentication is never
+  silently disabled.
+
+Logout clears the cookie. Sessions are stateless, so a copied token remains
+valid until it expires; rotate `SESSION_SECRET` to invalidate every session.
+
+---
+
 ## Security and privacy limitations
 
 **Read this before deploying.**
 
-- **There is no authentication.** This build intentionally matches the
-  assignment's no-auth scope. Anyone who knows or guesses a campaign ID can
-  view, replace, or delete that campaign and its files. Route-level origin
-  checks, scoped upload tokens, and in-memory rate limiting are
-  defense-in-depth only; they are **not** authorization.
+- **Single-owner authentication, not multi-user isolation.** One administrator
+  password protects the whole app. There are no user accounts and no
+  per-campaign ownership; anyone with the password can access every campaign.
+  Campaign IDs are not a substitute for accounts.
+- **Sessions are stateless.** Logout clears the cookie, but a copied session
+  token remains valid until it expires (default 12 hours). Rotating
+  `SESSION_SECRET` invalidates all sessions. There is no per-device revocation.
 - **Uploaded files are public in Blob mode.** The store uses public URLs, so
   anyone with a file URL can read it. Do not upload confidential data.
 - **No malware scanning.** The 8 KB prefix inspection rejects mislabeled
@@ -169,8 +212,8 @@ missing and lets you retry.
 - **Secrets and file contents are never logged.** API errors return a safe
   `{ error: { code, message, details } }` shape.
 
-The only genuine fix for the no-auth risk is an authentication/authorization
-gate in front of the app, which is out of scope for this phase.
+The remaining gaps are public Blob URLs (Phase 6C) and the lack of multi-user
+ownership. Neither is fixed by the single-owner login gate.
 
 ---
 
@@ -205,6 +248,9 @@ The suite runs with Node's built-in test runner and TypeScript stripping:
 - `tests/upload-validation.test.ts` — pure upload rules: extension/MIME/size
   validation, filename sanitization, campaign-scoped pathnames, bounded
   content inspection (CSV/PDF), byte formatting, and attachment headers.
+- `tests/auth.test.ts` — auth configuration, constant-time password checks,
+  signed/expired/tampered sessions, unauthenticated page/API decisions, safe
+  post-login redirects, and the worker endpoint's session-gate exemption.
 
 The test runner prints benign warnings about experimental type stripping and
 `MODULE_TYPELESS_PACKAGE_JSON`; tests still pass.

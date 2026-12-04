@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { PromptEditor } from "@/components/campaigns/prompt-editor";
 import { Alert } from "@/components/ui/alert";
 import { EmptyState } from "@/components/ui/empty-state";
+import { requirePageSession } from "@/server/auth/session";
 import { getCampaignWithFiles } from "@/server/db/queries/files";
 
 export const dynamic = "force-dynamic";
@@ -15,6 +16,8 @@ export default async function CampaignPromptsPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
+  await requirePageSession();
+
   const { id } = await params;
   const result = await getCampaignWithFiles(id);
   if (!result) notFound();

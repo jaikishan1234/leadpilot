@@ -7,6 +7,7 @@ import { PageHeader } from "@/components/layout/page-header";
 import { buttonClassName } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { isDatabaseConfigured } from "@/lib/env";
+import { requirePageSession } from "@/server/auth/session";
 import type { CampaignSummary } from "@/server/db/queries/campaigns";
 import { listCampaigns } from "@/server/db/queries/campaigns";
 
@@ -22,6 +23,8 @@ const CREATE_LINK = (
 );
 
 export default async function CampaignsPage() {
+  await requirePageSession();
+
   if (!isDatabaseConfigured()) {
     return (
       <>

@@ -1,6 +1,7 @@
 import { isDatabaseConfigured } from "@/lib/env";
 import { contentDispositionAttachment } from "@/lib/http";
 
+import { requireSession } from "@/server/auth/session";
 import { getCampaignFile } from "@/server/db/queries/files";
 import { AppError, jsonError } from "@/server/errors";
 import { getStorageMode } from "@/server/storage";
@@ -19,6 +20,8 @@ export async function GET(
   { params }: { params: Promise<{ id: string; kind: string }> },
 ) {
   try {
+    await requireSession();
+
     const { id, kind: rawKind } = await params;
     const campaignId = parseCampaignId(id);
     const kind = parseFileKind(rawKind);

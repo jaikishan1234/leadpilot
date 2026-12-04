@@ -1,6 +1,7 @@
 import { isDatabaseConfigured } from "@/lib/env";
 import type { CampaignFileKind } from "@/lib/file-rules";
 
+import { requireSession } from "@/server/auth/session";
 import { getCampaignById } from "@/server/db/queries/campaigns";
 import {
   getCampaignFile,
@@ -32,6 +33,8 @@ export async function POST(
   let committed = false;
 
   try {
+    await requireSession();
+
     const { id } = await params;
     campaignId = parseCampaignId(id);
 

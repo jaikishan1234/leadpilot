@@ -14,6 +14,7 @@ import { buttonClassName } from "@/components/ui/button";
 import { serializeCampaignProgress } from "@/lib/campaign-progress";
 import { isDatabaseConfigured, isLlmConfigured } from "@/lib/env";
 import { formatNumber } from "@/lib/format";
+import { requirePageSession } from "@/server/auth/session";
 import { getCampaignWithFiles } from "@/server/db/queries/files";
 
 export const dynamic = "force-dynamic";
@@ -61,6 +62,8 @@ export default async function CampaignOverviewPage({
   params: Promise<{ id: string }>;
   searchParams: Promise<{ created?: string }>;
 }) {
+  await requirePageSession();
+
   const { id } = await params;
   const { created } = await searchParams;
 

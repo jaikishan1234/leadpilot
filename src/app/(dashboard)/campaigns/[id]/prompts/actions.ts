@@ -9,6 +9,7 @@ import {
   regeneratePromptsForCampaign,
   savePromptsForCampaign,
 } from "@/server/icp/service";
+import { requireSession } from "@/server/auth/session";
 import {
   actionFailure,
   AppError,
@@ -52,6 +53,7 @@ export async function extractIcpAction(
   }>
 > {
   try {
+    await requireSession();
     assertDatabaseConfigured();
     const id = assertCampaignId(campaignId);
     await rateLimitServerAction("icp:extract", 12, 10 * 60 * 1_000);
@@ -78,6 +80,7 @@ export async function savePromptsAction(input: {
   titlePrompt: string;
 }): Promise<ActionResult<{ promptVersion: number }>> {
   try {
+    await requireSession();
     assertDatabaseConfigured();
     const id = assertCampaignId(input.campaignId);
     await rateLimitServerAction("prompts:save", 60, 10 * 60 * 1_000);
@@ -99,6 +102,7 @@ export async function resetPromptsAction(
   campaignId: string,
 ): Promise<ActionResult<{ promptVersion: number }>> {
   try {
+    await requireSession();
     assertDatabaseConfigured();
     const id = assertCampaignId(campaignId);
     await rateLimitServerAction("prompts:reset", 30, 10 * 60 * 1_000);

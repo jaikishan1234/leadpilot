@@ -1,5 +1,8 @@
 import { redirect } from "next/navigation";
 
-export default function Home() {
+import { requirePageSession } from "@/server/auth/session";
+
+export default async function Home() {
+  await requirePageSession();
   redirect("/campaigns");
 }

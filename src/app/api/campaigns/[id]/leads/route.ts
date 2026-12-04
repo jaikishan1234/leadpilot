@@ -1,5 +1,6 @@
 import { isDatabaseConfigured } from "@/lib/env";
 
+import { requireSession } from "@/server/auth/session";
 import { getCampaignById } from "@/server/db/queries/campaigns";
 import { listLeads } from "@/server/db/queries/leads";
 import { AppError, jsonError } from "@/server/errors";
@@ -19,6 +20,8 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> },
 ) {
   try {
+    await requireSession();
+
     const { id } = await params;
     const campaignId = parseCampaignId(id);
 

@@ -9,11 +9,13 @@ import {
 import { PageHeader } from "@/components/layout/page-header";
 import {
   getEnv,
+  isAuthConfigured,
   isBlobConfigured,
   isDatabaseConfigured,
   isLlmConfigured,
   isQstashConfigured,
 } from "@/lib/env";
+import { requirePageSession } from "@/server/auth/session";
 import { checkDatabaseConnection } from "@/server/db/queries/health";
 
 export const dynamic = "force-dynamic";
@@ -68,6 +70,8 @@ function ConfigRow({ label, value }: { label: string; value: string }) {
 }
 
 export default async function SettingsPage() {
+  await requirePageSession();
+
   const env = getEnv();
 
   const databaseCheck = isDatabaseConfigured()
@@ -109,6 +113,11 @@ export default async function SettingsPage() {
               label="Background jobs (QStash)"
               description="Durable worker ticks with retries."
               configured={isQstashConfigured()}
+            />
+            <IntegrationRow
+              label="Administrator authentication"
+              description="Single-owner password and signed session cookie."
+              configured={isAuthConfigured()}
             />
             <IntegrationRow
               label="Worker secret"

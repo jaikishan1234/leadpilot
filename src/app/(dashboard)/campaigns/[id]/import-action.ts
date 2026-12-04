@@ -10,6 +10,7 @@ import {
 import { getCampaignById } from "@/server/db/queries/campaigns";
 import { isDatabaseConfigured } from "@/lib/env";
 import { activeJobConflictMessage } from "@/lib/jobs/conflict";
+import { requireSession } from "@/server/auth/session";
 import {
   actionFailure,
   AppError,
@@ -49,6 +50,7 @@ export async function startCampaignImport(
   campaignId: string,
 ): Promise<ActionResult<ImportCsvResult>> {
   try {
+    await requireSession();
     assertDatabaseConfigured();
     const id = assertCampaignId(campaignId);
 

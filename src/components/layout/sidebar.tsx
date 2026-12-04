@@ -1,9 +1,11 @@
 "use client";
 
 import clsx from "clsx";
-import { Megaphone, Radar, Settings } from "lucide-react";
+import { LogOut, Megaphone, Radar, Settings } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+
+import { logoutAction } from "@/app/login/actions";
 
 const NAV_ITEMS = [
   { href: "/campaigns", label: "Campaigns", icon: Megaphone },
@@ -48,6 +50,16 @@ export function Sidebar() {
         })}
       </nav>
 
+      <form action={logoutAction} className="border-t border-border p-3">
+        <button
+          type="submit"
+          className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium text-zinc-600 transition-colors hover:bg-zinc-50 hover:text-zinc-900"
+        >
+          <LogOut className="size-4" aria-hidden />
+          Sign out
+        </button>
+      </form>
+
       <div className="border-t border-border px-5 py-4 text-xs text-muted">
         LeadPilot v0.1
       </div>
@@ -67,27 +79,39 @@ export function MobileNav() {
         <span className="text-sm font-semibold tracking-tight">LeadPilot</span>
       </Link>
 
-      <nav className="flex items-center gap-1" aria-label="Main">
-        {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
-          const active = isActive(pathname, href);
-          return (
-            <Link
-              key={href}
-              href={href}
-              aria-current={active ? "page" : undefined}
-              className={clsx(
-                "flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium",
-                active
-                  ? "bg-zinc-100 text-zinc-900"
-                  : "text-zinc-600 hover:bg-zinc-50",
-              )}
-            >
-              <Icon className="size-3.5" aria-hidden />
-              {label}
-            </Link>
-          );
-        })}
-      </nav>
+      <div className="flex items-center gap-1">
+        <nav className="flex items-center gap-1" aria-label="Main">
+          {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
+            const active = isActive(pathname, href);
+            return (
+              <Link
+                key={href}
+                href={href}
+                aria-current={active ? "page" : undefined}
+                className={clsx(
+                  "flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium",
+                  active
+                    ? "bg-zinc-100 text-zinc-900"
+                    : "text-zinc-600 hover:bg-zinc-50",
+                )}
+              >
+                <Icon className="size-3.5" aria-hidden />
+                {label}
+              </Link>
+            );
+          })}
+        </nav>
+
+        <form action={logoutAction}>
+          <button
+            type="submit"
+            aria-label="Sign out"
+            className="flex items-center rounded-md px-2.5 py-1.5 text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900"
+          >
+            <LogOut className="size-3.5" aria-hidden />
+          </button>
+        </form>
+      </div>
     </header>
   );
 }

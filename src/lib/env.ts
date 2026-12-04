@@ -1,5 +1,12 @@
 import { z } from "zod";
 
+import {
+  MIN_ADMIN_PASSWORD_LENGTH,
+  MIN_SESSION_SECRET_LENGTH,
+  resolveAuthConfig,
+  type AuthConfig,
+} from "./auth/config.ts";
+
 /**
  * Environment schema.
  *
@@ -38,6 +45,18 @@ export const envSchema = z.object({
   // Internal route protection.
   WORKER_SECRET: z.string().min(1).optional(),
   CRON_SECRET: z.string().min(1).optional(),
+
+  // Single-owner administrator authentication. Values are validated in
+  // `resolveAuthConfig` so a weak/missing configuration fails closed at
+  // request time instead of breaking unrelated routes during env parsing.
+  ADMIN_PASSWORD: z.string().min(1).optional(),
+  SESSION_SECRET: z.string().min(1).optional(),
+  SESSION_TTL_HOURS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(24 * 30)
+    .default(12),
 
   // Upload limits. The sample CSV structure is ~2 KB per row, so a 30,000-row
   // file can exceed 50 MB. 100 MB is the Phase 2 default.
@@ -201,4 +220,28 @@ export function requireWorkerSecret(): string {
     );
   }
   return WORKER_SECRET;
+}
+
+/**
+ * Resolve the single-owner auth configuration. Returns `null` when
+ * `ADMIN_PASSWORD` or `SESSION_SECRET` is missing or too weak; callers must
+ * fail closed in that case.
+ */
+export function getAuthConfig(): AuthConfig | null {
+  return resolveAuthConfig(getEnv());
+}
+
+export function isAuthConfigured(): boolean {
+  return getAuthConfig() !== null;
+}
+
+export function requireAuthConfig(): AuthConfig {
+  const config = getAuthConfig();
+  if (!config) {
+    throw new MissingEnvironmentError(
+      "ADMIN_PASSWORD / SESSION_SECRET",
+      `Set ADMIN_PASSWORD (at least ${MIN_ADMIN_PASSWORD_LENGTH} characters) and SESSION_SECRET (at least ${MIN_SESSION_SECRET_LENGTH} characters). Generate the secret with: openssl rand -hex 32`,
+    );
+  }
+  return config;
 }

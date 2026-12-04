@@ -30,6 +30,10 @@ const MAX_CAMPAIGNS_PER_RUN = 1;
  * Authentication is via a bearer token compared against WORKER_SECRET using a
  * timing-safe comparison. Origin checks are not used because the caller is a
  * scheduled service, not a browser.
+ *
+ * This route is intentionally excluded from the browser-session proxy matcher
+ * (`src/proxy.ts` / `isPublicPath`). It must keep authenticating independently
+ * so the GitHub Actions worker is not blocked by the administrator login.
  */
 export async function POST(request: Request): Promise<Response> {
   try {

@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { Alert } from "@/components/ui/alert";
 import { buttonClassName } from "@/components/ui/button";
 import { formatNumber } from "@/lib/format";
+import { requirePageSession } from "@/server/auth/session";
 import { listLeads } from "@/server/db/queries/leads";
 import { getCampaignWithFiles } from "@/server/db/queries/files";
 
@@ -108,6 +109,8 @@ export default async function CampaignLeadsPage({
     q?: string;
   }>;
 }) {
+  await requirePageSession();
+
   const { id } = await params;
   const {
     page = "1",

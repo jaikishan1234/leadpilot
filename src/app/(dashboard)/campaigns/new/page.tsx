@@ -6,6 +6,7 @@ import { DatabaseSetupNotice } from "@/components/campaigns/database-setup-notic
 import { PageHeader } from "@/components/layout/page-header";
 import { Alert } from "@/components/ui/alert";
 import { isDatabaseConfigured } from "@/lib/env";
+import { requirePageSession } from "@/server/auth/session";
 import { getStorageMode } from "@/server/storage";
 import { getMaxFileBytes } from "@/server/validation/campaign";
 
@@ -13,7 +14,9 @@ export const dynamic = "force-dynamic";
 
 export const metadata = { title: "Create campaign" };
 
-export default function NewCampaignPage() {
+export default async function NewCampaignPage() {
+  await requirePageSession();
+
   if (!isDatabaseConfigured()) {
     return (
       <>

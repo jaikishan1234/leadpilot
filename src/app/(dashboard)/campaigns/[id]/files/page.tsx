@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { CampaignFilesPanel } from "@/components/campaigns/campaign-files-panel";
 import type { SerializedCampaignFile } from "@/components/campaigns/file-slot";
 import { FILE_KIND_RULES, type CampaignFileKind } from "@/lib/file-rules";
+import { requirePageSession } from "@/server/auth/session";
 import { getCampaignWithFiles } from "@/server/db/queries/files";
 import { getStorageMode } from "@/server/storage";
 import { getMaxFileBytes } from "@/server/validation/campaign";
@@ -38,6 +39,8 @@ export default async function CampaignFilesPage({
   params: Promise<{ id: string }>;
   searchParams: Promise<{ uploadError?: string | string[] }>;
 }) {
+  await requirePageSession();
+
   const { id } = await params;
   const { uploadError } = await searchParams;
 

@@ -2,6 +2,7 @@ import { isDatabaseConfigured } from "@/lib/env";
 import { serializeCampaignProgress } from "@/lib/campaign-progress";
 
 import { assertLlmConfigured } from "@/server/ai/gemini";
+import { requireSession } from "@/server/auth/session";
 import { AppError, jsonError } from "@/server/errors";
 import { runQualificationTick } from "@/server/qualification/service";
 import { assertTrustedOrigin } from "@/server/security/origin";
@@ -24,6 +25,8 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> },
 ) {
   try {
+    await requireSession();
+
     const { id } = await params;
     const campaignId = parseCampaignId(id);
 

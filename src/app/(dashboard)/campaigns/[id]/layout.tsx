@@ -11,6 +11,7 @@ import { PageHeader } from "@/components/layout/page-header";
 import { formatStage } from "@/lib/campaign-labels";
 import { formatDateTime } from "@/lib/format";
 import { isDatabaseConfigured } from "@/lib/env";
+import { requirePageSession } from "@/server/auth/session";
 import { getCampaignById } from "@/server/db/queries/campaigns";
 import type { Campaign } from "@/server/db/schema";
 import { campaignIdSchema } from "@/server/validation/campaign";
@@ -26,6 +27,8 @@ export default async function CampaignLayout({
   children: ReactNode;
   params: Promise<{ id: string }>;
 }) {
+  await requirePageSession();
+
   const { id } = await params;
 
   if (!isDatabaseConfigured()) {

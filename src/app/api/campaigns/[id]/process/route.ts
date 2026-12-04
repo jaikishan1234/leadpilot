@@ -1,5 +1,6 @@
 import { isDatabaseConfigured } from "@/lib/env";
 
+import { requireSession } from "@/server/auth/session";
 import { getCampaignById } from "@/server/db/queries/campaigns";
 import { AppError, jsonError } from "@/server/errors";
 import { assertTrustedOrigin } from "@/server/security/origin";
@@ -36,6 +37,8 @@ export async function POST(
   let claimed = false;
 
   try {
+    await requireSession();
+
     const { id } = await params;
     const campaignId = parseCampaignId(id);
 

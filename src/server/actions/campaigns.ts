@@ -10,6 +10,7 @@ import {
   deleteCampaignRecord,
 } from "../db/queries/campaigns";
 import { deleteCampaignFile } from "../db/queries/files";
+import { requireSession } from "../auth/session";
 import {
   actionFailure,
   AppError,
@@ -36,6 +37,7 @@ export async function createCampaignAction(input: {
   name: string;
 }): Promise<ActionResult<{ campaignId: string }>> {
   try {
+    await requireSession();
     assertDatabaseConfigured();
     await rateLimitServerAction("campaign:create", 30, 10 * 60 * 1_000);
 
@@ -60,6 +62,7 @@ export async function deleteCampaignAction(
   campaignId: string,
 ): Promise<ActionResult<{ id: string }>> {
   try {
+    await requireSession();
     assertDatabaseConfigured();
     await rateLimitServerAction("campaign:delete", 60, 10 * 60 * 1_000);
 
@@ -90,6 +93,7 @@ export async function removeCampaignFileAction(
   kind: CampaignFileKind,
 ): Promise<ActionResult<{ kind: CampaignFileKind }>> {
   try {
+    await requireSession();
     assertDatabaseConfigured();
     await rateLimitServerAction("campaign:remove-file", 60, 10 * 60 * 1_000);
 
