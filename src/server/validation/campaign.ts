@@ -9,10 +9,10 @@ import {
   isAllowedMimeType,
   isPathnameForCampaign,
   type CampaignFileKind,
-} from "@/lib/file-rules";
-import { getEnv } from "@/lib/env";
+} from "../../lib/file-rules.ts";
+import { getEnv } from "../../lib/env.ts";
 
-import { AppError } from "../errors";
+import { AppError } from "../errors.ts";
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

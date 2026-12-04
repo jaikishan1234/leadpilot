@@ -130,9 +130,8 @@ export default async function NewCampaignPage() {
             <p className="mt-3 flex items-start gap-1.5 text-xs leading-relaxed text-muted">
               <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden />
               <span>
-                This app has no authentication. In production, uploaded files
-                are public to anyone with the link. Do not upload sensitive
-                data.
+                Production uploads require a private Vercel Blob store. Files are
+                served through authenticated application routes, not public URLs.
               </span>
             </p>
           </div>

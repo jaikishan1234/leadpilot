@@ -1,11 +1,11 @@
 import "server-only";
 
-import { del, head, type HeadBlobResult } from "@vercel/blob";
+import { del, get, head, type HeadBlobResult } from "@vercel/blob";
 import { handleUpload, type HandleUploadBody } from "@vercel/blob/client";
 
-import { fileNameFromPathname, type CampaignFileKind } from "@/lib/file-rules";
+import { fileNameFromPathname, type CampaignFileKind } from "../../lib/file-rules.ts";
 
-import { AppError } from "../errors";
+import { AppError, isAppError } from "../errors.ts";
 import {
   allowedContentTypesFor,
   assertFileExtension,
@@ -13,9 +13,9 @@ import {
   assertMimeType,
   assertPathnameForCampaign,
   getMaxFileBytes,
-} from "../validation/campaign";
-import { parseClientUploadPayload } from "../validation/upload";
-import { assertFilePrefix, INSPECTION_PREFIX_BYTES } from "./inspect";
+} from "../validation/campaign.ts";
+import { parseClientUploadPayload } from "../validation/upload.ts";
+import { assertFilePrefix, INSPECTION_PREFIX_BYTES } from "./inspect.ts";
 
 export interface VerifiedBlobUpload {
   blobUrl: string;
@@ -80,32 +80,29 @@ export async function createClientUploadResponse(
 }
 
 async function readBlobPrefix(
-  url: string,
+  pathname: string,
   maxBytes: number,
+  getFn: typeof get = get,
 ): Promise<Uint8Array> {
-  let response: Response;
+  let stream: ReadableStream<Uint8Array> | null;
   try {
-    response = await fetch(url, {
-      headers: { Range: `bytes=0-${maxBytes - 1}` },
-      cache: "no-store",
-    });
-  } catch {
+    const result = await getFn(pathname, { access: "private" });
+    if (!result || result.statusCode !== 200 || !result.stream) {
+      throw new AppError(
+        "UPLOAD_VERIFICATION_FAILED",
+        "The uploaded file could not be read for inspection.",
+      );
+    }
+    stream = result.stream;
+  } catch (error) {
+    if (isAppError(error)) throw error;
     throw new AppError(
       "UPLOAD_VERIFICATION_FAILED",
       "The uploaded file could not be read for inspection.",
     );
   }
 
-  if (!response.ok) {
-    throw new AppError(
-      "UPLOAD_VERIFICATION_FAILED",
-      "The uploaded file could not be read for inspection.",
-    );
-  }
-
-  const reader = response.body?.getReader();
-  if (!reader) return new Uint8Array();
-
+  const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
 
@@ -126,11 +123,8 @@ async function readBlobPrefix(
         break;
       }
     }
-  } catch {
-    throw new AppError(
-      "UPLOAD_VERIFICATION_FAILED",
-      "The uploaded file could not be read for inspection.",
-    );
+  } finally {
+    reader.releaseLock();
   }
 
   const result = new Uint8Array(total);
@@ -154,10 +148,10 @@ export async function verifyBlobUpload({
   campaignId: string;
   kind: CampaignFileKind;
   pathname: string;
-}): Promise<VerifiedBlobUpload> {
+}, headFn: typeof head = head, delFn: typeof del = del, getFn: typeof get = get): Promise<VerifiedBlobUpload> {
   let blob: HeadBlobResult;
   try {
-    blob = await head(pathname);
+    blob = await headFn(pathname);
   } catch {
     throw new AppError(
       "UPLOAD_VERIFICATION_FAILED",
@@ -165,12 +159,30 @@ export async function verifyBlobUpload({
     );
   }
 
+  // Validate campaign/kind ownership before any cleanup deletion can occur.
+  // A rejected object must never cause deletion outside the expected
+  // campaign/kind namespace.
   assertPathnameForCampaign(blob.pathname, campaignId, kind);
+
+  // Reject objects that are not in a private store. A client-supplied pathname
+  // or URL never proves an object is private; only the store host does.
+  if (!isPrivateBlobUrl(blob.url)) {
+    try {
+      await delFn(pathname);
+    } catch {
+      // Best-effort cleanup of a public object; the error below is primary.
+    }
+    throw new AppError(
+      "UPLOAD_VERIFICATION_FAILED",
+      "The uploaded file is not in a private store. Upload it again.",
+    );
+  }
+
   assertFileExtension(blob.pathname, kind);
   assertMimeType(blob.contentType, kind);
   assertFileSize(blob.size, kind);
 
-  const prefix = await readBlobPrefix(blob.url, INSPECTION_PREFIX_BYTES);
+  const prefix = await readBlobPrefix(blob.pathname, INSPECTION_PREFIX_BYTES, getFn);
   assertFilePrefix(kind, prefix);
 
   return {
@@ -182,6 +194,16 @@ export async function verifyBlobUpload({
       (kind === "csv" ? "text/csv" : "application/pdf"),
     sizeBytes: blob.size,
   };
+}
+
+/** True only when the blob URL resolves to a private Vercel Blob store host. */
+export function isPrivateBlobUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname;
+    return host.includes(".private.blob.vercel-storage.com");
+  } catch {
+    return false;
+  }
 }
 
 export async function deleteBlobs(pathnames: string[]): Promise<void> {
@@ -197,33 +219,106 @@ export async function deleteBlob(pathname: string): Promise<void> {
  * Reads the full text content of a blob. Used by the import service to
  * stream/read CSV files for parsing.
  */
-export async function readBlobContent(pathname: string): Promise<string> {
-  const blob = await head(pathname);
-  const response = await fetch(blob.downloadUrl || blob.url, {
-    cache: "no-store",
-  });
-  if (!response.ok) {
+export async function readBlobContent(
+  pathname: string,
+  getFn: typeof get = get,
+): Promise<string> {
+  let stream: ReadableStream<Uint8Array>;
+  try {
+    const result = await getFn(pathname, { access: "private" });
+    if (!result || result.statusCode !== 200 || !result.stream) {
+      throw new AppError(
+        "UPLOAD_VERIFICATION_FAILED",
+        "The uploaded file could not be read for import.",
+      );
+    }
+    stream = result.stream;
+  } catch (error) {
+    if (isAppError(error)) throw error;
     throw new AppError(
       "UPLOAD_VERIFICATION_FAILED",
       "The uploaded file could not be read for import.",
     );
   }
-  return response.text();
+  const bytes = await readStreamToBytes(stream);
+  return new TextDecoder().decode(bytes);
 }
 
 /** Reads the full bytes of a blob. Used for PDF text extraction. */
-export async function readBlobBytes(pathname: string): Promise<Uint8Array> {
-  const blob = await head(pathname);
-  const response = await fetch(blob.downloadUrl || blob.url, {
-    cache: "no-store",
-  });
-  if (!response.ok) {
+export async function readBlobBytes(
+  pathname: string,
+  getFn: typeof get = get,
+): Promise<Uint8Array> {
+  let stream: ReadableStream<Uint8Array>;
+  try {
+    const result = await getFn(pathname, { access: "private" });
+    if (!result || result.statusCode !== 200 || !result.stream) {
+      throw new AppError(
+        "UPLOAD_VERIFICATION_FAILED",
+        "The uploaded file could not be read.",
+      );
+    }
+    stream = result.stream;
+  } catch (error) {
+    if (isAppError(error)) throw error;
     throw new AppError(
       "UPLOAD_VERIFICATION_FAILED",
       "The uploaded file could not be read.",
     );
   }
-  return new Uint8Array(await response.arrayBuffer());
+  return readStreamToBytes(stream);
+}
+
+/** Collects a ReadableStream into a single Uint8Array and releases the reader. */
+async function readStreamToBytes(
+  stream: ReadableStream<Uint8Array>,
+): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = [];
+  const reader = stream.getReader();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const total = chunks.reduce((sum, c) => sum + c.byteLength, 0);
+  const result = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    result.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return result;
+}
+
+/** Streams a private blob through the authenticated download route. */
+export async function getBlobStream(
+  pathname: string,
+  getFn: typeof get = get,
+): Promise<{
+  stream: ReadableStream<Uint8Array>;
+  sizeBytes: number;
+  contentType: string;
+}> {
+  let stream: ReadableStream<Uint8Array>;
+  let sizeBytes: number;
+  let contentType: string;
+  try {
+    const result = await getFn(pathname, { access: "private" });
+    if (!result || result.statusCode !== 200 || !result.stream) {
+      throw new AppError("FILE_NOT_FOUND", "The stored file is no longer available.");
+    }
+    stream = result.stream;
+    sizeBytes = result.blob.size;
+    contentType = result.blob.contentType || "application/octet-stream";
+  } catch (error) {
+    if (isAppError(error)) throw error;
+    throw new AppError("FILE_NOT_FOUND", "The stored file is no longer available.");
+  }
+  return { stream, sizeBytes, contentType };
 }
 
 /** Returns the Blob URL that forces a download rather than inline display. */

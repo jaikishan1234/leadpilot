@@ -2,8 +2,8 @@ import "server-only";
 
 import { z } from "zod";
 
-import { AppError } from "../errors";
-import { fileKindSchema } from "./campaign";
+import { AppError } from "../errors.ts";
+import { fileKindSchema } from "./campaign.ts";
 
 export const attachFileSchema = z.object({
   kind: fileKindSchema,

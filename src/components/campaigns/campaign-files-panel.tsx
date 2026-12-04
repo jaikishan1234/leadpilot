@@ -52,12 +52,6 @@ export function CampaignFilesPanel({
         </Alert>
       ) : null}
 
-      <Alert tone="info" title="Files are public in production">
-        This deployment has no authentication. Uploaded CSVs and PDFs are stored
-        in Vercel Blob with public URLs, and anyone who knows a campaign ID can
-        view, replace, or delete its files. Do not upload sensitive data.
-      </Alert>
-
       {icp && icpWarnings.length > 0 ? (
         <Alert tone="warning" title="ICP extraction warnings">
           <p>

@@ -1,8 +1,8 @@
 import "server-only";
 
-import { inspectFilePrefix, type SniffableFileKind } from "@/lib/content-sniff";
+import { inspectFilePrefix, type SniffableFileKind } from "../../lib/content-sniff.ts";
 
-import { AppError } from "../errors";
+import { AppError } from "../errors.ts";
 
 /** Read at most this many bytes for Phase 2 content inspection. */
 export const INSPECTION_PREFIX_BYTES = 8 * 1024;

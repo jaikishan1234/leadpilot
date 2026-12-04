@@ -119,7 +119,7 @@ export async function uploadCampaignFile(
     );
 
     const blob = await upload(pathname, input.file, {
-      access: "public",
+      access: "private",
       handleUploadUrl: `/api/campaigns/${input.campaignId}/upload?kind=${input.kind}`,
       clientPayload: JSON.stringify({ kind: input.kind }),
       contentType: input.file.type || undefined,

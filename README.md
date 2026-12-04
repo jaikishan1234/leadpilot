@@ -99,6 +99,8 @@ The app supports three storage modes, chosen automatically:
 
 ### Manual Vercel Blob setup
 
+### Manual Vercel Blob setup
+
 1. In the Vercel dashboard, open your project → **Storage** → **Create
    Database** → **Blob**.
 2. Connect the store to the project. Vercel adds `BLOB_READ_WRITE_TOKEN` to
@@ -108,7 +110,36 @@ The app supports three storage modes, chosen automatically:
 4. Redeploy (or restart `npm run dev`) so the new environment variable is
    loaded.
 
-Blob stores created for this project are **public**. See the limitations below.
+### Migrating existing public files to a private Blob store
+
+Public Blob stores cannot be converted to private. To make existing uploads
+private, provision a new private store and migrate existing files before
+switching the production token:
+
+1. Provision a new **private** Blob store in the Vercel dashboard.
+2. Keep the existing application `BLOB_READ_WRITE_TOKEN` unchanged.
+3. Run the migration script using `OLD_BLOB_READ_WRITE_TOKEN` (old public
+   store), `NEW_BLOB_READ_WRITE_TOKEN` (new private store), and the database
+   connection.
+4. Run `--verify-only` and confirm every destination object passes size and
+   content-type checks.
+5. Only after successful verification, deploy Phase 6C code with
+   `BLOB_READ_WRITE_TOKEN` switched to the new private store token in the same
+   deployment.
+6. Verify authenticated downloads, CSV imports, and ICP extraction.
+7. Retain the old store until all post-deployment checks pass.
+8. Delete the old public store only after successful verification.
+
+**Warning:** Deploying Phase 6C code while the active
+`BLOB_READ_WRITE_TOKEN` still points to the old public store breaks all private
+reads (downloads, CSV import, ICP extraction). Private `get()` calls resolve a
+`.private.blob.vercel-storage.com` host against the old store's ID, which does
+not serve the object.
+
+Migration must be run serially; concurrent runs are not supported.
+
+Blob stores created for this project must be **private**. See the migration
+script in `scripts/migrate-blobs-to-private.mjs`.
 
 ---
 
@@ -199,8 +230,10 @@ valid until it expires; rotate `SESSION_SECRET` to invalidate every session.
 - **Sessions are stateless.** Logout clears the cookie, but a copied session
   token remains valid until it expires (default 12 hours). Rotating
   `SESSION_SECRET` invalidates all sessions. There is no per-device revocation.
-- **Uploaded files are public in Blob mode.** The store uses public URLs, so
-  anyone with a file URL can read it. Do not upload confidential data.
+- **Uploaded files use private Blob storage.** Files are served through
+  authenticated application routes, not public URLs. The `BLOB_READ_WRITE_TOKEN`
+  must belong to a private Vercel Blob store; existing public stores require a
+  one-off migration before switching the token.
 - **No malware scanning.** The 8 KB prefix inspection rejects mislabeled
   binaries and empty/garbage files, but it is not a virus scanner and does not
   fully parse CSV or PDF content.
@@ -212,8 +245,8 @@ valid until it expires; rotate `SESSION_SECRET` to invalidate every session.
 - **Secrets and file contents are never logged.** API errors return a safe
   `{ error: { code, message, details } }` shape.
 
-The remaining gaps are public Blob URLs (Phase 6C) and the lack of multi-user
-ownership. Neither is fixed by the single-owner login gate.
+The remaining gap is the lack of multi-user ownership. Neither is fixed by the
+single-owner login gate.
 
 ---
 

@@ -5,7 +5,7 @@ import { requireSession } from "@/server/auth/session";
 import { getCampaignFile } from "@/server/db/queries/files";
 import { AppError, jsonError } from "@/server/errors";
 import { getStorageMode } from "@/server/storage";
-import { getBlobDownloadUrl } from "@/server/storage/blob";
+import { getBlobStream } from "@/server/storage/blob";
 import { openLocalDownload } from "@/server/storage/local";
 import {
   parseCampaignId,
@@ -44,19 +44,30 @@ export async function GET(
     const mode = getStorageMode();
 
     if (mode === "blob") {
-      const url = await getBlobDownloadUrl(file.pathname).catch(() => null);
-      if (!url) {
+      let stream: ReadableStream<Uint8Array>;
+      let sizeBytes: number;
+      let contentType: string;
+      try {
+        // Stream the private blob directly through this authenticated route.
+        // Never redirect to the underlying Blob URL.
+        const result = await getBlobStream(file.pathname);
+        stream = result.stream;
+        sizeBytes = result.sizeBytes;
+        contentType = result.contentType;
+      } catch {
         throw new AppError(
           "FILE_NOT_FOUND",
           "The stored file is no longer available.",
         );
       }
 
-      return new Response(null, {
-        status: 302,
+      return new Response(stream, {
         headers: {
-          location: url,
-          "cache-control": "no-store",
+          "content-type": contentType,
+          "content-length": String(sizeBytes),
+          "content-disposition": contentDispositionAttachment(file.fileName),
+          "x-content-type-options": "nosniff",
+          "cache-control": "private, no-store",
         },
       });
     }
