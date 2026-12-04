@@ -17,17 +17,25 @@ jobs:
     steps:
       - name: Invoke qualification worker endpoint
         run: |
+          # Never echo the URL, the secret, or the request headers.
+          # `-s` also suppresses curl's own errors, which can include the URL.
           response=$(curl -s -w "\n%{http_code}" \
             -X POST "${LEADPILOT_WORKER_URL}" \
             -H "Authorization: Bearer ${LEADPILOT_WORKER_SECRET}" \
             -H "Content-Type: application/json")
           http_code="${response##*$'\n'}"
           body="${response%$'\n'*}"
-          echo "Response body: $body"
+
           if [ "$http_code" != "200" ]; then
-            echo "Worker endpoint returned HTTP $http_code" >&2
+            # Only the status code is safe to print. The response body may
+            # contain internal diagnostics and must never reach the logs.
+            echo "Worker endpoint returned HTTP ${http_code:-unknown}" >&2
             exit 1
           fi
+
+          # The success body contains only aggregate operational status
+          # (counts and booleans), never campaign/job identifiers.
+          echo "Response body: $body"
         env:
           LEADPILOT_WORKER_URL: ${{ secrets.LEADPILOT_WORKER_URL }}
           LEADPILOT_WORKER_SECRET: ${{ secrets.LEADPILOT_WORKER_SECRET }}

@@ -8,6 +8,12 @@ import {
 } from "./auth/config.ts";
 
 /**
+ * Minimum length for the worker bearer secret. Shorter values fail closed
+ * instead of silently authenticating the scheduled worker.
+ */
+export const MIN_WORKER_SECRET_LENGTH = 32;
+
+/**
  * Environment schema.
  *
  * Every variable is optional at parse time so that `next build` and static
@@ -213,13 +219,25 @@ export function requireGeminiKey(): string {
 
 export function requireWorkerSecret(): string {
   const { WORKER_SECRET } = getEnv();
-  if (!WORKER_SECRET) {
+  if (
+    !WORKER_SECRET ||
+    WORKER_SECRET.length < MIN_WORKER_SECRET_LENGTH
+  ) {
     throw new MissingEnvironmentError(
       "WORKER_SECRET",
-      "Generate one with: openssl rand -hex 32",
+      `Generate a secret of at least ${MIN_WORKER_SECRET_LENGTH} characters with: openssl rand -hex 32`,
     );
   }
   return WORKER_SECRET;
+}
+
+/** True only when the worker secret is present and long enough to use. */
+export function isWorkerConfigured(): boolean {
+  const { WORKER_SECRET } = getEnv();
+  return (
+    typeof WORKER_SECRET === "string" &&
+    WORKER_SECRET.length >= MIN_WORKER_SECRET_LENGTH
+  );
 }
 
 /**

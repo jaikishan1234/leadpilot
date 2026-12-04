@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 
-import { getEnv } from "./env.ts";
+import { getEnv, MIN_WORKER_SECRET_LENGTH } from "./env.ts";
 
 /**
  * Assert that the request carries a valid worker bearer token.
@@ -27,9 +27,22 @@ export function assertWorkerAuthorized(
 }
 
 /**
- * Resolve the worker secret from the environment. Returns undefined when not
- * configured, allowing callers to distinguish "not configured" from "invalid".
+ * A worker secret is usable only when it is present and long enough to resist
+ * guessing. Weak secrets must fail closed rather than silently authenticate.
+ */
+export function isValidWorkerSecret(
+  value: string | null | undefined,
+): value is string {
+  return (
+    typeof value === "string" && value.length >= MIN_WORKER_SECRET_LENGTH
+  );
+}
+
+/**
+ * Resolve the worker secret from the environment. Returns undefined when the
+ * secret is missing or too weak, allowing callers to fail closed.
  */
 export function resolveWorkerSecret(): string | undefined {
-  return getEnv().WORKER_SECRET ?? undefined;
+  const value = getEnv().WORKER_SECRET;
+  return isValidWorkerSecret(value) ? value : undefined;
 }

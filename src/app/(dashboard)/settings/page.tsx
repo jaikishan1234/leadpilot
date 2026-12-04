@@ -14,6 +14,7 @@ import {
   isDatabaseConfigured,
   isLlmConfigured,
   isQstashConfigured,
+  isWorkerConfigured,
 } from "@/lib/env";
 import { requirePageSession } from "@/server/auth/session";
 import { checkDatabaseConnection } from "@/server/db/queries/health";
@@ -122,7 +123,7 @@ export default async function SettingsPage() {
             <IntegrationRow
               label="Worker secret"
               description="Protects the internal worker route."
-              configured={Boolean(env.WORKER_SECRET)}
+              configured={isWorkerConfigured()}
             />
           </div>
           <p className="flex items-start gap-2 border-t border-border bg-zinc-50/70 px-5 py-3 text-xs text-muted">
