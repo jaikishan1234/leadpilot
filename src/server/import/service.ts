@@ -319,7 +319,7 @@ export async function importCsvForCampaign(
 
       const csvFile =
         (result.rows[0] as
-          | { id: string; created_at: Date; pathname: string }
+          | { id: string; created_at: string; pathname: string }
           | undefined) ?? null;
       if (!csvFile) {
         throw new AppError(
@@ -331,9 +331,16 @@ export async function importCsvForCampaign(
       // Verify the file version matches what we captured before parsing.
       // Compare by immutable identifier (pathname + created_at) rather than
       // timestamp alone, since timestamps can collide on rapid re-uploads.
+      //
+      // Note: csvFile.created_at comes from a raw SQL query (postgres.js via
+      // @neondatabase/serverless), which returns timestamp with time zone as
+      // an ISO string, not a JavaScript Date. csvCreatedAt comes from Drizzle
+      // ORM, which deserializes it into a Date. Convert both to epoch ms for
+      // a safe comparison.
+      const csvFileCreatedAt = new Date(csvFile.created_at).getTime();
       if (
         csvFile.pathname !== csv.pathname ||
-        csvFile.created_at.getTime() !== csvCreatedAt.getTime()
+        csvFileCreatedAt !== csvCreatedAt.getTime()
       ) {
         throw new AppError(
           "VALIDATION_ERROR",

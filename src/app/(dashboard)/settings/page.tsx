@@ -13,7 +13,6 @@ import {
   isBlobConfigured,
   isDatabaseConfigured,
   isLlmConfigured,
-  isQstashConfigured,
   isWorkerConfigured,
 } from "@/lib/env";
 import { requirePageSession } from "@/server/auth/session";
@@ -109,11 +108,6 @@ export default async function SettingsPage() {
               label="LLM (Google Gemini)"
               description="Company-fit and title-fit classification."
               configured={isLlmConfigured()}
-            />
-            <IntegrationRow
-              label="Background jobs (QStash)"
-              description="Durable worker ticks with retries."
-              configured={isQstashConfigured()}
             />
             <IntegrationRow
               label="Administrator authentication"

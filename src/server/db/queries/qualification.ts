@@ -2,6 +2,11 @@ import "server-only";
 
 import { and, asc, count, eq, sql } from "drizzle-orm";
 
+import {
+  canFinalizeQualification,
+  qualificationCompletionError,
+} from "../../../lib/qualification-completion.ts";
+import { AppError } from "../../errors.ts";
 import { getDb } from "../client.ts";
 import {
   aiCache,
@@ -420,6 +425,25 @@ export async function markCompanyErrors(input: {
             eq(campaignCompanies.companyKey, companyKey),
           ),
         );
+
+      // The company row is terminal for this run, but its leads must not
+      // stay `imported`: that would let the run finish "completed" with
+      // leads the AI never scored. Mark them `error` so they show up in the
+      // AI-error count and a re-run retries them.
+      await tx
+        .update(leads)
+        .set({
+          status: "error",
+          companyFitReason: input.message.slice(0, 1_000),
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(leads.campaignId, input.campaignId),
+            eq(leads.companyKey, companyKey),
+            eq(leads.status, "imported"),
+          ),
+        );
     }
   });
 }
@@ -751,6 +775,30 @@ export async function finalizeQualification(
   campaignId: string,
 ): Promise<QualificationCounters> {
   const db = getDb();
+
+  // Never report a successful completion while a lead the company stage can
+  // still classify is left in `imported`. Leads at a company whose AI call
+  // failed are terminalized to `error` when that batch fails, so this guard
+  // only fires for a genuinely inconsistent run; failing the run is better
+  // than a false "completed".
+  const [remaining] = await db
+    .select({ value: count() })
+    .from(leads)
+    .where(
+      and(
+        eq(leads.campaignId, campaignId),
+        eq(leads.status, "imported"),
+        sql`${leads.companyKey} IS NOT NULL AND ${leads.companyKey} <> ''`,
+      ),
+    );
+  const eligibleImportedLeads = Number(remaining?.value ?? 0);
+  if (!canFinalizeQualification({ eligibleImportedLeads })) {
+    throw new AppError(
+      "VALIDATION_ERROR",
+      qualificationCompletionError(eligibleImportedLeads),
+    );
+  }
+
   const counters = await refreshQualificationCounters(campaignId);
 
   const fallbackResult = await db.execute(sql`

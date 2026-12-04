@@ -4,6 +4,11 @@
 
 **Date:** 2 December 2026
 
+> **Superseded:** scheduled qualification is implemented with GitHub Actions
+> (`.github/workflows/qualification-worker.yml`), not QStash. QStash and
+> `CRON_SECRET` references in this plan are historical and are no longer part of
+> the implementation.
+
 **Reference files inspected:**
 - `reference/Assignment_ Lead List Qualification.pdf`
 - `reference/Roister_ICP_v5_market_research_segment.pdf`
@@ -1377,6 +1382,9 @@ If time is tight, keep the worker DB-backed and use the client-triggered tick fa
 | `AI_CONCURRENCY` | Optional | Default 3. |
 | `WORKER_TIME_BUDGET_MS` | Optional | Default 45000. |
 
+> **Superseded:** `QSTASH_*` and `CRON_SECRET` are no longer used. Scheduled
+> qualification runs via GitHub Actions and authenticates with `WORKER_SECRET`.
+
 `.env.example` will list placeholders for all of these. `.gitignore` must be updated to allow `.env.example` while still ignoring real `.env*` files.
 
 ### 11.2 Neon setup
@@ -1396,7 +1404,11 @@ If time is tight, keep the worker DB-backed and use the client-triggered tick fa
 4. Verify uploaded blobs with `head()` before attaching them to a campaign.
 5. Delete blobs when a campaign is deleted.
 
-### 11.4 QStash setup
+### 11.4 Scheduled qualification (GitHub Actions) — supersedes QStash
+
+> The QStash setup below is historical. The implemented scheduler is the GitHub
+> Actions workflow `.github/workflows/qualification-worker.yml`; see the README
+> for its repository secrets.
 
 1. Create an Upstash QStash account.
 2. Add `QSTASH_TOKEN` and signing keys.

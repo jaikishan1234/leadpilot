@@ -17,8 +17,8 @@ export const maxDuration = 300;
  * POST /api/campaigns/[id]/tick
  *
  * One time-budgeted continuation tick. The client calls this until `hasMore`
- * is false, which replaces QStash for this phase while keeping the same
- * DB-backed job lease and idempotent stage checkpoints.
+ * is false while keeping the same DB-backed job lease and idempotent stage
+ * checkpoints.
  */
 export async function POST(
   request: Request,

@@ -265,7 +265,7 @@ function cacheEntryForTitle(input: {
 /**
  * Reset previous results, snapshot the exact prompts/model, create the job,
  * and queue the run. The actual AI work happens in `runQualificationTick` so
- * the browser can drive progress without depending on QStash.
+ * the browser can drive progress independently of the scheduled worker.
  */
 export async function startQualification(
   campaignId: string,

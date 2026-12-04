@@ -12,6 +12,20 @@ import {
 } from "@/lib/campaign-progress";
 import { formatStage } from "@/lib/campaign-labels";
 import { formatNumber } from "@/lib/format";
+import {
+  canContinueTicking,
+  decideStart,
+  isCampaignComplete,
+  isTickTimeout,
+  runQualificationDrive,
+  stopNotice,
+  TICK_TIMEOUT_MS,
+  TickTimeoutError,
+  tickTimeoutNotice,
+  type QualificationStartResponse,
+  type QualificationTickResponse,
+  type RunnerNotice,
+} from "@/lib/qualification-run";
 
 interface Readiness {
   hasCsv: boolean;
@@ -20,6 +34,16 @@ interface Readiness {
   hasPrompts: boolean;
   databaseConfigured: boolean;
   llmConfigured: boolean;
+}
+
+interface QualificationStartBody extends QualificationStartResponse {
+  campaign?: CampaignProgressPayload | null;
+  error?: { message?: string };
+}
+
+interface QualificationTickBody extends QualificationTickResponse {
+  campaign?: CampaignProgressPayload | null;
+  error?: { message?: string };
 }
 
 function sleep(ms: number): Promise<void> {
@@ -39,7 +63,15 @@ export function QualificationRunner({
   const [campaign, setCampaign] = useState(initial);
   const [phase, setPhase] = useState<"idle" | "running" | "error">("idle");
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<RunnerNotice | null>(null);
+  // True while the last stop was a client-side tick timeout, which the
+  // Continue button can resume.
+  const [timedOut, setTimedOut] = useState(false);
   const drivingRef = useRef(false);
+  // Guards the `/qualify` request itself: `drive()` only sets `drivingRef`
+  // once a run has started, so without this a second click while the first
+  // start request is in flight would post `/qualify` again.
+  const startingRef = useRef(false);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -60,67 +92,111 @@ export function QualificationRunner({
     readiness.llmConfigured &&
     !active;
 
+  // Keep the campaign and its notices in sync. A completed campaign owns its
+  // own completion copy, so an earlier warning must not survive the refresh.
+  const applyCampaign = useCallback((next: CampaignProgressPayload) => {
+    if (!mountedRef.current) return;
+    setCampaign(next);
+    if (isCampaignComplete(next)) {
+      setNotice(null);
+      setTimedOut(false);
+    }
+  }, []);
+
   const drive = useCallback(async () => {
     if (drivingRef.current) return;
     drivingRef.current = true;
     setPhase("running");
     setError(null);
+    setNotice(null);
 
     try {
-      for (;;) {
-        const response = await fetch(`/api/campaigns/${campaignId}/tick`, {
-          method: "POST",
-        });
-        const body = (await response.json()) as {
-          ok?: boolean;
-          hasMore?: boolean;
-          campaign?: CampaignProgressPayload | null;
-          error?: { message?: string };
-        };
+      // Stops when the run finishes or when a bounded limit is reached: the
+      // unclaimed wait budget, the no-progress window, the run wall clock or
+      // the hard iteration cap.
+      const stop = await runQualificationDrive<QualificationTickBody>({
+        tick: async () => {
+          // Only a timeout aborts this request, and `AbortSignal.timeout`
+          // leaves no timer to clear. A timeout stops the loop but never
+          // claims the server-side tick failed.
+          const signal = AbortSignal.timeout(TICK_TIMEOUT_MS);
+          try {
+            const response = await fetch(`/api/campaigns/${campaignId}/tick`, {
+              method: "POST",
+              signal,
+            });
+            const body = (await response.json()) as QualificationTickBody;
+            if (!response.ok) {
+              throw new Error(
+                body.error?.message ?? "A qualification tick failed.",
+              );
+            }
+            return body;
+          } catch (tickError) {
+            if (signal.aborted) throw new TickTimeoutError();
+            throw tickError;
+          }
+        },
+        sleep,
+        formatStage,
+        onCampaign: (next) => {
+          if (next) applyCampaign(next);
+        },
+      });
 
-        if (!response.ok) {
-          throw new Error(body.error?.message ?? "A qualification tick failed.");
-        }
-
-        if (body.campaign && mountedRef.current) {
-          setCampaign(body.campaign);
-        }
-
-        if (!body.hasMore) break;
-        await sleep(250);
+      if (mountedRef.current) {
+        setNotice(stopNotice({ stop, campaign: stop.campaign }));
+        setTimedOut(false);
+        setPhase("idle");
       }
-
-      if (mountedRef.current) setPhase("idle");
       router.refresh();
     } catch (tickError) {
       if (mountedRef.current) {
-        setError(
-          tickError instanceof Error
-            ? tickError.message
-            : "Qualification failed.",
-        );
-        setPhase("error");
+        if (isTickTimeout(tickError)) {
+          // The browser stopped waiting, not the server: keep the run
+          // resumable with a notice instead of an error, and stop driving.
+          setNotice(tickTimeoutNotice());
+          setTimedOut(true);
+          setPhase("idle");
+        } else {
+          setError(
+            tickError instanceof Error
+              ? tickError.message
+              : "Qualification failed.",
+          );
+          setTimedOut(false);
+          setPhase("error");
+        }
       }
       router.refresh();
     } finally {
       drivingRef.current = false;
     }
-  }, [campaignId, router]);
+  }, [applyCampaign, campaignId, router]);
+
+  // Resume after a client-side tick timeout without a new run: this calls the
+  // existing drive loop, so `/qualify` is never posted again and
+  // `drivingRef` still blocks concurrent loops. The server may still hold
+  // the job lease, so the resumed drive waits for the unclaimed job.
+  const resume = useCallback(() => {
+    setTimedOut(false);
+    setNotice(null);
+    void drive();
+  }, [drive]);
 
   const start = useCallback(async () => {
-    if (drivingRef.current) return;
+    if (startingRef.current || drivingRef.current) return;
+    startingRef.current = true;
     setPhase("running");
     setError(null);
+    setNotice(null);
+    setTimedOut(false);
 
     try {
       const response = await fetch(`/api/campaigns/${campaignId}/qualify`, {
         method: "POST",
       });
-      const body = (await response.json()) as {
-        ok?: boolean;
-        campaign?: CampaignProgressPayload | null;
-        error?: { message?: string };
-      };
+      const body = (await response.json()) as QualificationStartBody;
 
       if (!response.ok) {
         throw new Error(
@@ -129,7 +205,22 @@ export function QualificationRunner({
       }
 
       if (body.campaign && mountedRef.current) {
-        setCampaign(body.campaign);
+        applyCampaign(body.campaign);
+      }
+
+      // The route answers `ok: true` with `started: false` when nothing new
+      // was queued, so never enter the tick loop as if a run had started.
+      const decision = decideStart(body, formatStage);
+      if (decision.kind === "blocked") {
+        if (mountedRef.current) {
+          setNotice({
+            tone: "warning",
+            title: "Qualification was not started",
+            message: decision.message,
+          });
+          setPhase("idle");
+        }
+        return;
       }
 
       await drive();
@@ -142,8 +233,10 @@ export function QualificationRunner({
         );
         setPhase("error");
       }
+    } finally {
+      startingRef.current = false;
     }
-  }, [campaignId, drive]);
+  }, [applyCampaign, campaignId, drive]);
 
   // A page refresh during a run should resume ticking automatically. Deferring
   // avoids a synchronous state update in the effect body.
@@ -168,14 +261,14 @@ export function QualificationRunner({
         const body = (await response.json()) as {
           campaign?: CampaignProgressPayload;
         };
-        if (body.campaign && mountedRef.current) setCampaign(body.campaign);
+        if (body.campaign) applyCampaign(body.campaign);
       } catch {
         // Polling is best-effort; the tick loop is authoritative.
       }
     }, 2_000);
 
     return () => window.clearInterval(timer);
-  }, [active, campaignId]);
+  }, [active, applyCampaign, campaignId]);
 
   const progress = campaign.progress;
 
@@ -186,6 +279,8 @@ export function QualificationRunner({
   if (!readiness.hasPrompts) missing.push("Extract the ICP and generate prompts");
   if (!readiness.databaseConfigured) missing.push("Configure the database");
   if (!readiness.llmConfigured) missing.push("Configure GEMINI_API_KEY");
+
+  const canContinue = canContinueTicking({ timedOut, campaign });
 
   return (
     <section className="rounded-xl border border-border bg-surface p-5">
@@ -232,6 +327,24 @@ export function QualificationRunner({
       {error ? (
         <Alert tone="error" title="Qualification error" className="mt-4">
           {error}
+        </Alert>
+      ) : null}
+
+      {notice ? (
+        <Alert tone={notice.tone} title={notice.title} className="mt-4">
+          {notice.message}
+          {canContinue ? (
+            <div className="mt-3">
+              <button
+                type="button"
+                onClick={resume}
+                className={buttonClassName({ variant: "secondary", size: "sm" })}
+              >
+                <Play className="size-3.5" aria-hidden />
+                Continue
+              </button>
+            </div>
+          ) : null}
         </Alert>
       ) : null}
 

@@ -20,7 +20,7 @@ endpoint). Deployed on Vercel.
   repo was verified on Node 22)
 - A Neon PostgreSQL database
 - A Vercel Blob store (required for production uploads)
-- Optional for later phases: a Gemini API key and QStash credentials
+- Optional for later phases: a Gemini API key
 
 ---
 
@@ -43,7 +43,7 @@ credentials.
 
 | Variable | Required now | Purpose |
 | --- | --- | --- |
-| `APP_BASE_URL` | Recommended | Public base URL; used for same-origin checks and links. |
+| `APP_BASE_URL` | Yes after deployment | App base URL: `http://localhost:3000` locally, the deployed production URL in production. Used for same-origin checks and links. |
 | `DATABASE_URL` | Yes | Pooled Neon connection string used at runtime. |
 | `DATABASE_URL_UNPOOLED` | For migrations | Direct Neon connection used by `drizzle-kit`. |
 | `BLOB_READ_WRITE_TOKEN` | Production | Vercel Blob read/write token. Without it, development falls back to local disk. |
@@ -53,7 +53,7 @@ credentials.
 | `MAX_CSV_MB` | No | CSV size cap in MB (default `100`). |
 | `MAX_PDF_MB` | No | ICP PDF size cap in MB (default `10`). |
 | `GEMINI_API_KEY` | Later | Gemini key for qualification (Phase 4+). |
-| `QSTASH_*`, `WORKER_SECRET`, `CRON_SECRET` | Later | Worker and cron protection (Phase 3+). |
+| `WORKER_SECRET` | Scheduled qualification | Bearer secret for `POST /api/cron/qualification`; at least 32 characters. Must match the `LEADPILOT_WORKER_SECRET` GitHub Actions repository secret. |
 
 `next build` and static analysis do not require credentials. Code that needs a
 value fails at request time with an actionable message instead.
@@ -216,6 +216,19 @@ How it works:
 
 Logout clears the cookie. Sessions are stateless, so a copied token remains
 valid until it expires; rotate `SESSION_SECRET` to invalidate every session.
+
+### Scheduled qualification (GitHub Actions)
+
+`.github/workflows/qualification-worker.yml` invokes the worker route every
+five minutes. It needs two GitHub Actions repository secrets:
+
+- `LEADPILOT_WORKER_URL` — the full production URL of
+  `POST /api/cron/qualification`, e.g.
+  `https://<deployed-app>/api/cron/qualification`.
+- `LEADPILOT_WORKER_SECRET` — the same value as `WORKER_SECRET` in the
+  deployed app environment. The workflow sends it as a bearer token and the
+  route authenticates with a timing-safe comparison; if the two values differ,
+  every scheduled run fails with HTTP 401.
 
 ---
 

@@ -43,14 +43,9 @@ export const envSchema = z.object({
     .default("https://generativelanguage.googleapis.com/v1beta/openai/"),
   LLM_MODEL: z.string().min(1).default("gemini-3.5-flash-lite"),
 
-  // QStash (durable worker ticks).
-  QSTASH_TOKEN: z.string().min(1).optional(),
-  QSTASH_CURRENT_SIGNING_KEY: z.string().min(1).optional(),
-  QSTASH_NEXT_SIGNING_KEY: z.string().min(1).optional(),
-
-  // Internal route protection.
+  // Internal route protection. The scheduled worker is invoked by GitHub
+  // Actions, not QStash.
   WORKER_SECRET: z.string().min(1).optional(),
-  CRON_SECRET: z.string().min(1).optional(),
 
   // Single-owner administrator authentication. Values are validated in
   // `resolveAuthConfig` so a weak/missing configuration fails closed at
@@ -165,11 +160,6 @@ export function isBlobConfigured(): boolean {
 
 export function isLlmConfigured(): boolean {
   return Boolean(getEnv().GEMINI_API_KEY);
-}
-
-export function isQstashConfigured(): boolean {
-  const env = getEnv();
-  return Boolean(env.QSTASH_TOKEN && env.QSTASH_CURRENT_SIGNING_KEY);
 }
 
 export function requireDatabaseUrl(): string {

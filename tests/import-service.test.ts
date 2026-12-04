@@ -160,3 +160,81 @@ describe("Import service orchestration notes", () => {
     assert.equal(shape.acceptedLeads, 210);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Regression test for CSV import failure: raw SQL timestamp type mismatch
+// ---------------------------------------------------------------------------
+//
+// Bug: csvFile.created_at comes from a raw SQL query (postgres.js via
+// @neondatabase/serverless), which returns timestamp with time zone as an ISO
+// string, not a JavaScript Date. csvCreatedAt comes from Drizzle ORM, which
+// deserializes it into a Date. Calling .getTime() on the string threw:
+//   csvFile.created_at.getTime is not a function
+//
+// Fix: convert both to epoch ms with new Date(...).getTime() before comparing.
+describe("CSV import raw SQL timestamp regression", () => {
+  const isoTimestamp = "2024-01-15T10:30:00.000Z";
+  const isoTimestampDifferent = "2024-01-15T11:30:00.000Z";
+
+  // Simulates the raw SQL row shape returned by tx.execute(sql`SELECT ... FOR UPDATE`)
+  function rawSqlRow(createdAt: string): { id: string; created_at: string; pathname: string } {
+    return {
+      id: "file-123",
+      created_at: createdAt,
+      pathname: "campaigns/camp-1/csv/abc-123-leads.csv",
+    };
+  }
+
+  // Simulates the Drizzle ORM row shape returned by db.select().from(campaignFiles)
+  function drizzleRow(createdAt: Date): { createdAt: Date; pathname: string; kind: string } {
+    return {
+      createdAt,
+      pathname: "campaigns/camp-1/csv/abc-123-leads.csv",
+      kind: "csv",
+    };
+  }
+
+  // Replicates the comparison logic from importCsvForCampaign after the fix.
+  function fileVersionsMatch(
+    csvFile: { created_at: string; pathname: string },
+    csv: { createdAt: Date; pathname: string },
+  ): boolean {
+    const csvFileCreatedAt = new Date(csvFile.created_at).getTime();
+    return (
+      csvFile.pathname === csv.pathname &&
+      csvFileCreatedAt === csv.createdAt.getTime()
+    );
+  }
+
+  it("does not throw when raw SQL created_at is an ISO string", () => {
+    const csvFile = rawSqlRow(isoTimestamp);
+    const csv = drizzleRow(new Date(isoTimestamp));
+
+    // This line threw before the fix: csvFile.created_at.getTime is not a function
+    assert.equal(fileVersionsMatch(csvFile, csv), true);
+  });
+
+  it("returns true when timestamps match", () => {
+    const csvFile = rawSqlRow(isoTimestamp);
+    const csv = drizzleRow(new Date(isoTimestamp));
+    assert.equal(fileVersionsMatch(csvFile, csv), true);
+  });
+
+  it("returns false when timestamps differ", () => {
+    const csvFile = rawSqlRow(isoTimestamp);
+    const csv = drizzleRow(new Date(isoTimestampDifferent));
+    assert.equal(fileVersionsMatch(csvFile, csv), false);
+  });
+
+  it("returns false when pathnames differ", () => {
+    const csvFile = { ...rawSqlRow(isoTimestamp), pathname: "other/path.csv" };
+    const csv = drizzleRow(new Date(isoTimestamp));
+    assert.equal(fileVersionsMatch(csvFile, csv), false);
+  });
+
+  it("correctly parses a timestamp with timezone offset", () => {
+    const csvFile = rawSqlRow("2024-01-15T10:30:00.000+00:00");
+    const csv = drizzleRow(new Date("2024-01-15T10:30:00.000Z"));
+    assert.equal(fileVersionsMatch(csvFile, csv), true);
+  });
+});
